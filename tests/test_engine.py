@@ -15,3 +15,25 @@ def test_units():
 def test_score():
     rows = [{"source": "a", "issued": 0, "valid": 86400, "temperature": 5}]
     assert engine.temperature_scores(rows, {"86400": 3})["a"]["24"]["mae"] == 2
+
+def test_warning_dedup_and_expiry():
+    a = {"event": "Fog", "onset": "2026-01-01T00:00:00+00:00", "expires": "2026-01-02T00:00:00+00:00", "area": "District", "sources": ["a"]}
+    b = {**a, "area": "", "sources": ["b"]}
+    assert len(engine.merge_warnings([a,b], 0)) == 1
+    assert engine.merge_warnings([a,b], 0)[0]["sources"] == ["a","b"]
+    assert len(engine.merge_warnings([a,{**a,"event":"Ice"}], 0)) == 2
+    assert engine.merge_warnings([a], 2000000000) == []
+
+def test_rain_switch_and_reset():
+    def row(source, value, reported):
+        return {"entity_id":source,"value":value,"reported":reported}
+    a, state = engine.continuous_rain(row("a", 100, 1), None)
+    assert a["value"] == 0
+    a, state = engine.continuous_rain(row("a", 102, 2), state)
+    assert a["value"] == 2
+    a, state = engine.continuous_rain(row("b", 200, 3), state)
+    assert a["value"] == 2
+    a, state = engine.continuous_rain(row("b", 201, 4), state)
+    assert a["value"] == 3
+    a, state = engine.continuous_rain(row("b", 0, 5), state)
+    assert a["value"] == 3
