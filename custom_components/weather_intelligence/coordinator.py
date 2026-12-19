@@ -1,4 +1,5 @@
 import logging
+import asyncio
 from datetime import timedelta
 from homeassistant.core import callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -6,7 +7,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from .const import DOMAIN, PARAMETERS
-from .engine import normalize, freshest, merge_warnings, temperature_scores
+from .engine import normalize, freshest, merge_warnings, temperature_scores, continuous_rain
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -18,6 +19,9 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.archive = {"forecasts": [], "observations": {}}
         self.last_fetch = 0
+        self.scores = {}
+        self.last_score = 0
+        self.provider_status = {}
         self._unsub = None
 
     async def async_load(self):
@@ -41,6 +45,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 items.append({"entity_id": entity_id, "value": value,
                               "reported": state.last_reported.timestamp()})
             result[key] = freshest(items, now, self.options["max_age_minutes"] * 60)
+        result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], self.archive.get("rain_baseline"))
         return result
 
     def warnings(self, now):
@@ -50,12 +55,15 @@ class WeatherCoordinator(DataUpdateCoordinator):
             if state is None or state.state != "on":
                 continue
             attrs = dict(state.attributes)
-            rows = attrs.get("warnings") or [attrs]
+            rows = attrs.get("warnings", [attrs])
+            if not isinstance(rows, (list, tuple)):
+                continue
             for row in rows:
                 if not isinstance(row, dict):
                     continue
                 item = {k: row.get(k) for k in ("event", "severity", "headline", "description", "onset", "expires", "awareness_type", "awareness_level")}
                 item["area"] = ", ".join(sorted(row.get("areas") or [])) if isinstance(row.get("areas"), list) else str(row.get("area") or "")
+                item["event"] = item["event"] or attrs.get("friendly_name") or entity_id
                 item["sources"] = [entity_id]
                 items.append(item)
         return merge_warnings(items, now)
@@ -71,7 +79,9 @@ class WeatherCoordinator(DataUpdateCoordinator):
         if self.data is None:
             return
         now = dt_util.utcnow().timestamp()
-        self.async_set_updated_data({**self.data, "readings": self.readings(now), "warnings": self.warnings(now)})
+        # Avoid resetting the coordinator refresh timer on frequent sensor events.
+        self.data = {**self.data, "readings": self.readings(now), "warnings": self.warnings(now)}
+        self.async_update_listeners()
 
     @callback
     def stop_listeners(self):
@@ -90,23 +100,32 @@ class WeatherCoordinator(DataUpdateCoordinator):
         if now - self.last_fetch >= self.options["forecast_interval"] * 60:
             for entity_id in self.options["providers"]:
                 try:
-                    response = await self.hass.services.async_call(
-                        "weather", "get_forecasts", {"type": "hourly", "entity_id": entity_id},
-                        blocking=True, return_response=True)
+                    async with asyncio.timeout(20):
+                        response = await self.hass.services.async_call(
+                            "weather", "get_forecasts", {"type": "hourly", "entity_id": entity_id},
+                            blocking=True, return_response=True)
                     state = self.hass.states.get(entity_id)
                     unit = state.attributes.get("temperature_unit") if state else None
-                    for row in response.get(entity_id, {}).get("forecast", []):
+                    count = 0
+                    issued = dt_util.utcnow().timestamp()
+                    for row in (response or {}).get(entity_id, {}).get("forecast", []):
                         valid = dt_util.parse_datetime(row.get("datetime", ""))
                         temp = normalize(row.get("temperature"), unit, "°C")
-                        if valid and temp is not None and 0 < valid.timestamp()-now <= 48*3600:
-                            self.archive["forecasts"].append({"source": entity_id, "issued": now,
+                        if valid and temp is not None and 0 < valid.timestamp()-issued <= 48*3600:
+                            self.archive["forecasts"].append({"source": entity_id, "issued": issued,
                                "valid": valid.timestamp(), "temperature": temp})
+                            count += 1
+                    self.provider_status[entity_id] = {"samples": count, "fetched": issued}
                 except Exception:
+                    self.provider_status[entity_id] = {"error": "forecast_unavailable"}
                     _LOGGER.warning("Unable to retrieve forecast for %s", entity_id, exc_info=True)
             self.last_fetch = now
         cutoff = now - self.options["retention_days"] * 86400
         self.archive["forecasts"] = [r for r in self.archive["forecasts"] if r["issued"] >= cutoff]
         self.archive["observations"] = {k:v for k,v in self.archive["observations"].items() if int(k)>=cutoff}
         self.store.async_delay_save(lambda: self.archive, 10)
-        return {"readings": readings, "warnings": self.warnings(now),
-                "scores": temperature_scores(self.archive["forecasts"], self.archive["observations"])}
+        if now - self.last_score >= 3600:
+            self.scores = await self.hass.async_add_executor_job(temperature_scores, list(self.archive["forecasts"]), dict(self.archive["observations"]))
+            self.last_score = now
+        return {"readings": self.readings(dt_util.utcnow().timestamp()), "warnings": self.warnings(now),
+                "scores": self.scores, "provider_status": dict(self.provider_status)}
