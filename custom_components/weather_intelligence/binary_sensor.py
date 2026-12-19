@@ -13,6 +13,11 @@ class Warning(CoordinatorEntity, BinarySensorEntity):
         self._attr_unique_id = f"{entry_id}_warning"
 
     @property
+    def available(self):
+        sources = self.coordinator.options.get("warnings", [])
+        return super().available and any((state := self.hass.states.get(e)) is not None and state.state in ("on", "off") for e in sources)
+
+    @property
     def is_on(self):
         return bool(self.coordinator.data["warnings"])
 
