@@ -39,32 +39,53 @@ def freshest(candidates, now, max_age):
     return max(valid, key=lambda item: item["reported"], default=None)
 
 def warning_key(item):
-    return (str(item.get("event") or item.get("awareness_type") or "").casefold(),
-            str(item.get("onset", "")), str(item.get("expires", "")),
-            str(item.get("area", "")))
+    return (str(item.get("event") or item.get("awareness_type") or item.get("headline") or item["sources"][0]).strip().casefold(),
+            item.get("onset"), item.get("expires"))
 
 def merge_warnings(items, now):
-    merged = {}
+    merged = []
+    severity = {"minor": 1, "moderate": 2, "severe": 3, "extreme": 4}
     for raw in items:
         item = dict(raw)
         for key in ("onset", "expires"):
             try:
-                item[key] = datetime.fromisoformat(item[key]).timestamp()
+                dt = datetime.fromisoformat(item[key])
+                item[key] = dt.timestamp() if dt.tzinfo else None
             except (ValueError, TypeError, KeyError):
                 item[key] = None
         if item["expires"] is not None and item["expires"] <= now:
             continue
-        key = warning_key(item)
-        if key in merged:
-            old = merged[key]
-            sources = sorted(set(old["sources"] + item["sources"]))
-            severity = {"minor": 1, "moderate": 2, "severe": 3, "extreme": 4}
-            if severity.get(str(item.get("severity")).lower(), 0) > severity.get(str(old.get("severity")).lower(), 0):
-                merged[key] = item
-            merged[key]["sources"] = sources
-        else:
-            merged[key] = item
-    return list(merged.values())
+        match = next((old for old in merged if warning_key(old) == warning_key(item)
+                      and (not old.get("area") or not item.get("area") or old["area"].casefold() == item["area"].casefold())
+                      and item.get("onset") is not None and item.get("expires") is not None), None)
+        if match is None:
+            merged.append(item)
+            continue
+        sources = sorted(set(match["sources"] + item["sources"]))
+        area = match.get("area") or item.get("area")
+        if severity.get(str(item.get("severity")).lower(), 0) > severity.get(str(match.get("severity")).lower(), 0):
+            match.update(item)
+        match["sources"] = sources
+        match["area"] = area
+    return merged
+
+def continuous_rain(reading, previous):
+    """Do not count offsets or resets as rain. Persist baseline across restarts."""
+    if reading is None:
+        return None, previous
+    raw = reading["value"]
+    source = reading["entity_id"]
+    reported = reading["reported"]
+    if not previous:
+        total = 0.0
+    else:
+        total = previous["total"]
+        if previous["source"] == source and reported > previous["reported"]:
+            total += max(0.0, raw - previous["raw"])
+        elif reported <= previous["reported"] and previous["source"] == source:
+            return {**reading, "value": total}, previous
+    return {**reading, "value": round(total, 4), "raw_value": raw}, {
+        "source": source, "raw": raw, "reported": reported, "total": total}
 
 def temperature_scores(forecasts, observations):
     # Observations are hourly buckets, forecasts are selected nearest desired lead.
