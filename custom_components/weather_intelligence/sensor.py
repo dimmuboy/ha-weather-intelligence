@@ -1,4 +1,4 @@
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import PARAMETERS
 
@@ -8,13 +8,18 @@ async def async_setup_entry(hass, entry, async_add_entities):
                        + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]])
 
 class Reading(CoordinatorEntity, SensorEntity):
-    _attr_has_entity_name = True
     def __init__(self, coordinator, entry_id, key):
         super().__init__(coordinator)
         self.key = key
         self._attr_unique_id = f"{entry_id}_{key}"
         self._attr_name = f"Weather Intelligence {key.replace('_', ' ').title()}"
         self._attr_native_unit_of_measurement = PARAMETERS[key][1]
+        if PARAMETERS[key][0]:
+            self._attr_device_class = PARAMETERS[key][0]
+        if key == "rain_total":
+            self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+        elif key != "wind_direction":
+            self._attr_state_class = SensorStateClass.MEASUREMENT
 
     @property
     def native_value(self):
@@ -42,4 +47,4 @@ class Accuracy(CoordinatorEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        return self.coordinator.data["scores"].get(self.source, {})
+        return {**self.coordinator.data["scores"].get(self.source, {}), "forecast_status": self.coordinator.data.get("provider_status", {}).get(self.source, {})}
