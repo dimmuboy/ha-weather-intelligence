@@ -1,0 +1,62 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Weather Intelligence",
+        "data": {
+          "providers": "Zdroje predpovede",
+          "temperature": "Zdroje teploty",
+          "humidity": "Zdroje vlhkosti",
+          "pressure": "Zdroje tlaku",
+          "wind_speed": "Rýchlosť vetra",
+          "wind_direction": "Smer vetra",
+          "gust_speed": "Nárazy vetra",
+          "rain_total": "Kumulatívne zrážky",
+          "rain_rate": "Intenzita zrážok",
+          "illuminance": "Osvetlenie",
+          "dew_point": "Rosný bod",
+          "uv_index": "UV index",
+          "warnings": "Zdroje výstrah",
+          "lightning": "Senzory bleskov (pripravované)",
+          "radar": "Radarové snímky (pripravované)",
+          "max_age_minutes": "Maximálny vek merania (minúty)",
+          "forecast_interval": "Interval archivácie (minúty)",
+          "retention_days": "Uchovávanie (dni)"
+        }
+      }
+    },
+    "error": {
+      "missing_sources": "Vyberte predpoveď a teplotný senzor."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Weather Intelligence",
+        "data": {
+          "providers": "Zdroje predpovede",
+          "temperature": "Zdroje teploty",
+          "humidity": "Zdroje vlhkosti",
+          "pressure": "Zdroje tlaku",
+          "wind_speed": "Rýchlosť vetra",
+          "wind_direction": "Smer vetra",
+          "gust_speed": "Nárazy vetra",
+          "rain_total": "Kumulatívne zrážky",
+          "rain_rate": "Intenzita zrážok",
+          "illuminance": "Osvetlenie",
+          "dew_point": "Rosný bod",
+          "uv_index": "UV index",
+          "warnings": "Zdroje výstrah",
+          "lightning": "Senzory bleskov (pripravované)",
+          "radar": "Radarové snímky (pripravované)",
+          "max_age_minutes": "Maximálny vek merania (minúty)",
+          "forecast_interval": "Interval archivácie (minúty)",
+          "retention_days": "Uchovávanie (dni)"
+        }
+      }
+    },
+    "error": {
+      "missing_sources": "Vyberte predpoveď a teplotný senzor."
+    }
+  }
+}

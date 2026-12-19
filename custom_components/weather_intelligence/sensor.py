@@ -1,0 +1,45 @@
+from homeassistant.components.sensor import SensorEntity
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from .const import PARAMETERS
+
+async def async_setup_entry(hass, entry, async_add_entities):
+    c = entry.runtime_data
+    async_add_entities([Reading(c, entry.entry_id, key) for key in PARAMETERS if c.options.get(key)]
+                       + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]])
+
+class Reading(CoordinatorEntity, SensorEntity):
+    _attr_has_entity_name = True
+    def __init__(self, coordinator, entry_id, key):
+        super().__init__(coordinator)
+        self.key = key
+        self._attr_unique_id = f"{entry_id}_{key}"
+        self._attr_name = f"Weather Intelligence {key.replace('_', ' ').title()}"
+        self._attr_native_unit_of_measurement = PARAMETERS[key][1]
+
+    @property
+    def native_value(self):
+        return (self.coordinator.data["readings"].get(self.key) or {}).get("value")
+
+    @property
+    def available(self):
+        return super().available and self.native_value is not None
+
+    @property
+    def extra_state_attributes(self):
+        return self.coordinator.data["readings"].get(self.key) or {}
+
+class Accuracy(CoordinatorEntity, SensorEntity):
+    def __init__(self, coordinator, entry_id, source):
+        super().__init__(coordinator)
+        self.source = source
+        self._attr_unique_id = f"{entry_id}_accuracy_{source}"
+        self._attr_name = f"Weather Intelligence {source} 24h Temperature MAE"
+        self._attr_native_unit_of_measurement = "°C"
+
+    @property
+    def native_value(self):
+        return self.extra_state_attributes.get("24", {}).get("mae")
+
+    @property
+    def extra_state_attributes(self):
+        return self.coordinator.data["scores"].get(self.source, {})

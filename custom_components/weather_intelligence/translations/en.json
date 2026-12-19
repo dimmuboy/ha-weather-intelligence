@@ -1,0 +1,62 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Weather Intelligence",
+        "data": {
+          "providers": "Forecast providers",
+          "temperature": "Temperature sources",
+          "humidity": "Humidity sources",
+          "pressure": "Pressure sources",
+          "wind_speed": "Wind speed sources",
+          "wind_direction": "Wind direction sources",
+          "gust_speed": "Wind gust sources",
+          "rain_total": "Cumulative rainfall sources",
+          "rain_rate": "Rain intensity sources",
+          "illuminance": "Illuminance sources",
+          "dew_point": "Dew point sources",
+          "uv_index": "UV index sources",
+          "warnings": "Warning sources",
+          "lightning": "Lightning sensors (reserved)",
+          "radar": "Radar images (reserved)",
+          "max_age_minutes": "Maximum report age (minutes)",
+          "forecast_interval": "Forecast archive interval (minutes)",
+          "retention_days": "Retention (days)"
+        }
+      }
+    },
+    "error": {
+      "missing_sources": "Select a forecast provider and temperature sensor."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Weather Intelligence",
+        "data": {
+          "providers": "Forecast providers",
+          "temperature": "Temperature sources",
+          "humidity": "Humidity sources",
+          "pressure": "Pressure sources",
+          "wind_speed": "Wind speed sources",
+          "wind_direction": "Wind direction sources",
+          "gust_speed": "Wind gust sources",
+          "rain_total": "Cumulative rainfall sources",
+          "rain_rate": "Rain intensity sources",
+          "illuminance": "Illuminance sources",
+          "dew_point": "Dew point sources",
+          "uv_index": "UV index sources",
+          "warnings": "Warning sources",
+          "lightning": "Lightning sensors (reserved)",
+          "radar": "Radar images (reserved)",
+          "max_age_minutes": "Maximum report age (minutes)",
+          "forecast_interval": "Forecast archive interval (minutes)",
+          "retention_days": "Retention (days)"
+        }
+      }
+    },
+    "error": {
+      "missing_sources": "Select a forecast provider and temperature sensor."
+    }
+  }
+}

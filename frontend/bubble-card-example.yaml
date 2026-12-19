@@ -1,0 +1,16 @@
+# Requires Bubble Card. Replace entity IDs with those assigned by HA.
+type: custom:bubble-card
+card_type: button
+button_type: state
+entity: sensor.weather_intelligence_temperature
+name: Weather Intelligence
+icon: mdi:weather-partly-cloudy
+sub_button:
+  - entity: sensor.weather_intelligence_humidity
+    show_state: true
+    icon: mdi:water-percent
+  - entity: sensor.weather_intelligence_wind_speed
+    show_state: true
+    icon: mdi:weather-windy
+  - entity: binary_sensor.weather_intelligence_warning
+    icon: mdi:alert
