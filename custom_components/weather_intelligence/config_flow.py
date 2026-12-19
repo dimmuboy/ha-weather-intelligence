@@ -3,14 +3,80 @@ from homeassistant import config_entries
 from homeassistant.helpers import selector
 from .const import DOMAIN, PARAMETERS
 
-def schema(values):
+UNITS = {
+    "temperature": ["°C", "°F", "K"],
+    "dew_point": ["°C", "°F", "K"],
+    "humidity": ["%"],
+    "pressure": ["hPa", "mbar", "Pa"],
+    "wind_speed": ["m/s", "km/h", "mph"],
+    "gust_speed": ["m/s", "km/h", "mph"],
+    "wind_direction": ["°"],
+    "rain_total": ["mm", "in"],
+    "rain_rate": ["mm/h", "in/h"],
+    "illuminance": ["lx"],
+    "uv_index": ["UV index"],
+}
+
+def schema(values, hass):
+    from homeassistant.helpers import entity_registry as er
+    registry = er.async_get(hass)
+    own = {entry.entity_id for entry in registry.entities.values()
+           if entry.platform == DOMAIN}
+
+    def candidates(key, domain):
+        result = []
+        for state in hass.states.async_all(domain):
+            eid = state.entity_id
+            if eid in own:
+                continue
+            entry = registry.async_get(eid)
+            platform = entry.platform if entry else ""
+            cls = state.attributes.get("device_class")
+            unit = state.attributes.get("unit_of_measurement")
+            name = (eid + " " + str(state.attributes.get("friendly_name", ""))).lower()
+            if key in PARAMETERS:
+                expected = PARAMETERS[key][0]
+                match = (expected is not None and cls == expected) or unit in UNITS.get(key, [])
+                if key == "humidity":
+                    match = cls == "humidity" or (unit == "%" and any(x in name for x in ("humidity", "vlhkost", "vlhkosť")))
+                elif key == "dew_point":
+                    match = match and any(x in name for x in ("dew_point", "dew point", "rosný bod", "rosny bod"))
+                elif key == "temperature":
+                    match = match and not any(x in name for x in ("dew_point", "dew point", "rosný bod", "rosny bod"))
+                elif key == "gust_speed":
+                    match = match and (any(x in name for x in ("gust", "náraz", "naraz")) or platform == "bthome")
+                elif key == "wind_speed":
+                    match = match and not any(x in name for x in ("gust", "náraz", "naraz"))
+                elif key == "uv_index":
+                    match = match or "uv_index" in name or "uv index" in name
+                    match = match and not any(x in name for x in ("max_uv", "max uv", "maximum"))
+                elif key == "wind_direction":
+                    match = match or "wind_direction" in name or "wind direction" in name
+                elif key == "rain_total":
+                    match = match and not any(x in name for x in ("snow", "sneh"))
+            elif key == "warnings":
+                match = platform in ("meteoalarm", "shmu", "burze_dzis_net") or any(x in name for x in ("weather_warning", "weather warning", "meteoalarm", "ostrzezenie"))
+            elif key == "lightning":
+                match = platform == "blitzortung" or "lightning" in name
+            elif key == "radar":
+                match = "radar" in name
+            else:
+                match = True
+            if match:
+                result.append(eid)
+        return sorted((set(result) | set(values.get(key, []))) - own)
+
     fields = {}
     def add(key, domain, multiple=True, required=False):
         marker = vol.Required if required else vol.Optional
         default = values.get(key, [] if multiple else "")
         kwargs = {"default": default} if multiple or default else {}
-        fields[marker(key, **kwargs)] = selector.EntitySelector(
-            selector.EntitySelectorConfig(domain=domain, multiple=multiple))
+        ids = candidates(key, domain)
+        config = {"filter": [{"domain": domain}], "multiple": multiple,
+                  "exclude_entities": sorted(own)}
+        if ids:
+            config["include_entities"] = ids
+        fields[marker(key, **kwargs)] = selector.EntitySelector(config)
     add("providers", "weather", required=True)
     for key in PARAMETERS:
         add(key, "sensor", required=key == "temperature")
@@ -35,7 +101,7 @@ class WeatherIntelligenceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if user_input.get("providers") and user_input.get("temperature"):
                 return self.async_create_entry(title="Weather Intelligence", data=user_input)
             errors["base"] = "missing_sources"
-        return self.async_show_form(step_id="user", data_schema=schema(user_input or {}), errors=errors)
+        return self.async_show_form(step_id="user", data_schema=schema(user_input or {}, self.hass), errors=errors)
 
     @staticmethod
     def async_get_options_flow(config_entry):
@@ -49,4 +115,4 @@ class WeatherIntelligenceOptionsFlow(config_entries.OptionsFlow):
                 return self.async_create_entry(title="", data=user_input)
             errors["base"] = "missing_sources"
         values = {**self.config_entry.data, **self.config_entry.options}
-        return self.async_show_form(step_id="init", data_schema=schema(user_input or values), errors=errors)
+        return self.async_show_form(step_id="init", data_schema=schema(user_input or values, self.hass), errors=errors)
