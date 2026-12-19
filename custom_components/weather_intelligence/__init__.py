@@ -1,9 +1,11 @@
 from homeassistant.const import Platform
 from .coordinator import WeatherCoordinator
+from .frontend import async_register_frontend
 
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
 
 async def async_setup_entry(hass, entry):
+    await async_register_frontend(hass)
     coordinator = WeatherCoordinator(hass, entry)
     await coordinator.async_load()
     await coordinator.async_config_entry_first_refresh()
