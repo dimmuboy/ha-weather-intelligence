@@ -1,0 +1,38 @@
+name: Generate brand assets
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/brand-assets.yml'
+      - 'custom_components/weather_intelligence/frontend/icon.svg'
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install cairosvg pillow
+      - run: |
+          python - <<'PY'
+          from pathlib import Path
+          import cairosvg
+          from PIL import Image
+          root = Path("custom_components/weather_intelligence")
+          target = root / "brand"
+          target.mkdir(exist_ok=True)
+          for size, name in [(256, "icon.png"), (512, "icon@2x.png")]:
+              path = target / name
+              cairosvg.svg2png(url=str(root / "frontend/icon.svg"), write_to=str(path), output_width=size, output_height=size)
+              with Image.open(path) as im:
+                  assert im.size == (size, size)
+                  assert im.mode == "RGBA"
+                  assert im.getpixel((0, 0))[3] == 0
+          PY
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add custom_components/weather_intelligence/brand
+          git diff --cached --quiet || git commit -m "Generate transparent local brand icons"
+          git push
