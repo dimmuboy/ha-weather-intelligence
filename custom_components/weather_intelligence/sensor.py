@@ -5,7 +5,7 @@ from .const import PARAMETERS
 async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
     async_add_entities([Reading(c, entry.entry_id, key) for key in PARAMETERS if c.options.get(key)]
-                       + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]])
+                       + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]] + [Performance(c, entry.entry_id)])
 
 class Reading(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator, entry_id, key):
@@ -48,3 +48,20 @@ class Accuracy(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         return {**self.coordinator.data["scores"].get(self.source, {}), "parameter_scores": self.coordinator.data.get("parameter_scores", {}).get(self.source, {}), "forecast_status": self.coordinator.data.get("provider_status", {}).get(self.source, {})}
+
+class Performance(CoordinatorEntity, SensorEntity):
+    _attr_entity_category = "diagnostic"
+    _attr_native_unit_of_measurement = "ms"
+    _attr_name = "Weather Intelligence Update Duration"
+
+    def __init__(self, coordinator, entry_id):
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry_id}_performance"
+
+    @property
+    def native_value(self):
+        return self.extra_state_attributes.get("cycle_ms")
+
+    @property
+    def extra_state_attributes(self):
+        return self.coordinator.data.get("performance", {})
