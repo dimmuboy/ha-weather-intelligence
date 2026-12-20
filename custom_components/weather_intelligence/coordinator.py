@@ -72,7 +72,15 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 items.append({"entity_id": entity_id, "value": value,
                               "reported": state.last_reported.timestamp(),
                               "device_reported": device_activity.get(devices.get(entity_id))})
-            result[key] = select_reading(items, now, self.options["max_age_minutes"] * 60, key)
+            chosen = select_reading(items, now, self.options["max_age_minutes"] * 60, key)
+            if key == "rain_total" and chosen:
+                previous = self.archive.get("rain_baseline") or {}
+                # Prefer continuity while the previous counter is directly fresh.
+                # Other measurements retain normal freshest-source selection.
+                active = select_reading([i for i in items if i["entity_id"] == previous.get("source")], now, self.options["max_age_minutes"] * 60, key)
+                if active and active["freshness"] == "direct":
+                    chosen = active
+            result[key] = chosen
         result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], self.archive.get("rain_baseline"))
         return frost_flags(result)
 
