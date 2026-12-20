@@ -8,7 +8,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
     entities = ([Reading(c, entry.entry_id, key) for key in PARAMETERS if c.options.get(key)]
                        + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]] + [Performance(c, entry.entry_id)] + [Environmental(c, entry.entry_id, key) for key in ('radar', 'lightning') if c.options.get(key)])
-    logging.getLogger(__name__).warning("alpha.6.2 sensor setup: %s entities; diagnostics: %s", len(entities), [e.name for e in entities if isinstance(e, (Performance, Environmental))])
+    logging.getLogger(__name__).debug("Sensor setup: %s entities; diagnostics: %s", len(entities), [e.name for e in entities if isinstance(e, (Performance, Environmental))])
     async_add_entities(entities)
 
 class Reading(CoordinatorEntity, SensorEntity):
@@ -74,8 +74,12 @@ class Performance(CoordinatorEntity, SensorEntity):
         return self.coordinator.data.get("performance", {})
 
 class Environmental(CoordinatorEntity, SensorEntity):
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        logging.getLogger(__name__).info("Registered environmental sensor: %s", self.entity_id)
+
     _attr_entity_registry_enabled_default = True
-    _attr_entity_category = "diagnostic"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator, entry_id, key):
         super().__init__(coordinator)
