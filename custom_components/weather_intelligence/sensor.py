@@ -1,11 +1,15 @@
+import logging
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import PARAMETERS
 
 async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
-    async_add_entities([Reading(c, entry.entry_id, key) for key in PARAMETERS if c.options.get(key)]
-                       + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]] + [Performance(c, entry.entry_id)] + [Environmental(c, entry.entry_id, key) for key in ('radar', 'lightning') if c.options.get(key)])
+    entities = [Reading(c, entry.entry_id, key) for key in PARAMETERS if c.options.get(key)]
+                       + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]] + [Performance(c, entry.entry_id)] + [Environmental(c, entry.entry_id, key) for key in ('radar', 'lightning') if c.options.get(key)]
+    logging.getLogger(__name__).warning("alpha.6.2 sensor setup: %s entities; diagnostics: %s", len(entities), [e.name for e in entities if isinstance(e, (Performance, Environmental))])
+    async_add_entities(entities)
 
 class Reading(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator, entry_id, key):
@@ -53,7 +57,7 @@ class Accuracy(CoordinatorEntity, SensorEntity):
 class Performance(CoordinatorEntity, SensorEntity):
     _attr_icon = "mdi:speedometer"
     _attr_entity_registry_enabled_default = True
-    _attr_entity_category = "diagnostic"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_native_unit_of_measurement = "ms"
     _attr_name = "Weather Intelligence Update Duration"
 
