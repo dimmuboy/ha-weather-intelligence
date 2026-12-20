@@ -35,6 +35,9 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.event_max_ms = 0.0
         self.last_prune = 0
         self.radar_history = {}
+        self.archive_dirty = False
+        self.archive_bytes = 0
+        self.last_size_rows = -1
 
     async def async_load(self):
         saved = await self.store.async_load()
@@ -81,7 +84,10 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 if active and active["freshness"] == "direct":
                     chosen = active
             result[key] = chosen
-        result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], self.archive.get("rain_baseline"))
+        previous = self.archive.get("rain_baseline")
+        result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], previous)
+        if self.archive["rain_baseline"] != previous:
+            self.archive_dirty = True
         return frost_flags(result)
 
     def environmental(self, now):
@@ -171,13 +177,19 @@ class WeatherCoordinator(DataUpdateCoordinator):
         if readings["temperature"]:
             # One observation close to the start of each hour; do not overwrite.
             if now % 3600 < 300:
-                self.archive["observations"].setdefault(bucket, readings["temperature"]["value"])
+                if bucket not in self.archive["observations"]:
+                    self.archive["observations"][bucket] = readings["temperature"]["value"]
+                    self.archive_dirty = True
         if now % 3600 < 300:
             observed = {k: readings[k]["value"] for k in ("temperature", "humidity", "wind_speed", "gust_speed")
                         if readings.get(k) and readings[k].get("freshness") == "direct"
                         and not readings[k].get("quality")}
             if observed:
-                self.archive.setdefault("parameter_observations", {}).setdefault(bucket, observed)
+                target = self.archive.setdefault("parameter_observations", {}).setdefault(bucket, {})
+                for key, value in observed.items():
+                    if key not in target:
+                        target[key] = value
+                        self.archive_dirty = True
         fetch_started = perf_counter()
         for entity_id in self.options["providers"]:
             if now - self.last_fetch.get(entity_id, 0) >= self.options["forecast_interval"] * 60:
@@ -202,6 +214,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
                             self.archive["forecasts"].append({"source": entity_id, "issued": issued,
                                "valid": valid.timestamp(), **values})
                             count += 1
+                            self.archive_dirty = True
                     if not count:
                         raise ValueError("No usable future forecast samples")
                     self.provider_status[entity_id] = {"samples": count, "fetched": issued}
@@ -211,28 +224,37 @@ class WeatherCoordinator(DataUpdateCoordinator):
                     _LOGGER.warning("Unable to retrieve forecast for %s", entity_id, exc_info=True)
         fetch_ms = (perf_counter() - fetch_started) * 1000
         if now - self.last_prune >= 3600:
+            before = (len(self.archive["forecasts"]), len(self.archive["observations"]), len(self.archive.get("parameter_observations", {})))
             cutoff = now - self.options["retention_days"] * 86400
             self.archive["forecasts"] = [r for r in self.archive["forecasts"] if r["issued"] >= cutoff]
             self.archive["observations"] = {k:v for k,v in self.archive["observations"].items() if int(k)>=cutoff}
             self.archive["parameter_observations"] = {k:v for k,v in self.archive.get("parameter_observations", {}).items() if int(k)>=cutoff}
             self.last_prune = now
-        self.store.async_delay_save(lambda: self.archive, 10)
+            after = (len(self.archive["forecasts"]), len(self.archive["observations"]), len(self.archive["parameter_observations"]))
+            self.archive_dirty |= before != after
+        if self.archive_dirty:
+            self.store.async_delay_save(lambda: self.archive, 10)
+            self.archive_dirty = False
         score_started = perf_counter()
         if now - self.last_score >= 3600:
             self.scores = await self.hass.async_add_executor_job(temperature_scores, [r for r in self.archive["forecasts"] if "temperature" in r], dict(self.archive["observations"]))
             self.parameter_scores = await self.hass.async_add_executor_job(parameter_scores, list(self.archive["forecasts"]), dict(self.archive["parameter_observations"]))
             self.last_score = now
-        self.cycle_samples.append((perf_counter()-started)*1000)
+        score_ms = (perf_counter()-score_started)*1000
         if now - self.last_metrics >= 300:
             snapshot = {**self.archive, "forecasts": list(self.archive["forecasts"]), "observations": dict(self.archive["observations"]), "parameter_observations": dict(self.archive.get("parameter_observations", {}))}
-            archive_bytes = await self.hass.async_add_executor_job(lambda: len(json.dumps(snapshot, ensure_ascii=False).encode("utf-8")))
-            self.performance = {"cycle_ms": round((perf_counter()-started)*1000, 2),
+            if len(snapshot["forecasts"]) != self.last_size_rows:
+                self.archive_bytes = await self.hass.async_add_executor_job(lambda: len(json.dumps(snapshot, ensure_ascii=False).encode("utf-8")))
+                self.last_size_rows = len(snapshot["forecasts"])
+            cycle_ms = (perf_counter()-started)*1000
+            self.cycle_samples.append(cycle_ms)
+            self.performance = {"cycle_ms": round(cycle_ms, 2),
                 "process_cpu_ms_during_cycle": round((process_time()-cpu_started)*1000, 2),
                 "cycle_mean_ms": round(sum(self.cycle_samples)/len(self.cycle_samples), 2),
                 "cycle_max_ms": round(max(self.cycle_samples), 2),
                 "event_max_ms": round(self.event_max_ms, 2),
-                "archive_json_bytes_estimate": archive_bytes,
-                "fetch_ms": round(fetch_ms, 2), "score_ms": round((perf_counter()-score_started)*1000, 2),
+                "archive_json_bytes_estimate": self.archive_bytes,
+                "fetch_ms": round(fetch_ms, 2), "score_ms": round(score_ms, 2),
                 "event_count": self.event_count, "event_processing_ms": round(self.event_seconds*1000, 2),
                 "forecast_rows": len(self.archive["forecasts"]), "observation_rows": len(self.archive["observations"]),
                 "sampled_at": now}
@@ -241,5 +263,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
             self.event_seconds = 0.0
             self.event_max_ms = 0.0
             self.cycle_samples.clear()
+        else:
+            self.cycle_samples.append((perf_counter()-started)*1000)
         return {"performance": self.performance, "readings": self.readings(dt_util.utcnow().timestamp()), "warnings": self.warnings(now),
                 "environmental": self.environmental(now), "scores": self.scores, "parameter_scores": self.parameter_scores, "provider_status": dict(self.provider_status)}
