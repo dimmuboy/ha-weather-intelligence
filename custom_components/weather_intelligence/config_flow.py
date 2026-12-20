@@ -58,6 +58,10 @@ def schema(values, hass):
                 match = platform in ("meteoalarm", "shmu", "burze_dzis_net") or any(x in name for x in ("weather_warning", "weather warning", "meteoalarm", "ostrzezenie"))
             elif key == "lightning":
                 match = platform == "blitzortung" or "lightning" in name
+            elif key == "air_quality":
+                match = platform in ("airvisual", "waqi") or cls == "aqi"
+            elif key == "modeled_uv":
+                match = platform == "openuv"
             elif key == "radar":
                 match = "radar" in name
             else:
@@ -83,6 +87,8 @@ def schema(values, hass):
     add("warnings", "binary_sensor")
     add("lightning", "sensor")
     add("radar", "image")
+    add("air_quality", "sensor")
+    add("modeled_uv", "sensor")
     for key, default, low, high in [
         ("max_age_minutes", 60, 1, 1440),
         ("forecast_interval", 30, 5, 180),
