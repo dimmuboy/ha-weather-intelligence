@@ -114,7 +114,7 @@ def temperature_scores(forecasts, observations):
         if actual is None:
             continue
         lead = (target - row["issued"]) / 3600
-        for horizon in (1, 6, 12, 24):
+        for horizon in (1, 6, 12, 24, 48):
             distance = abs(lead - horizon)
             if distance > 0.5:
                 continue
@@ -127,3 +127,39 @@ def temperature_scores(forecasts, observations):
     return {source: {h: {"mae": round(sum(map(abs, e))/len(e), 3),
                          "bias": round(sum(e)/len(e), 3), "samples": len(e)}
                      for h,e in horizons.items()} for source,horizons in scores.items()}
+
+def frost_flags(readings):
+    """Potential icing, not a diagnosis."""
+    temp = (readings.get("temperature") or {}).get("value")
+    humidity = (readings.get("humidity") or {}).get("value")
+    if temp is not None and humidity is not None and temp <= 1 and humidity >= 90:
+        for key in ("wind_speed", "gust_speed", "rain_total", "rain_rate", "illuminance"):
+            if readings.get(key):
+                readings[key] = {**readings[key], "quality": "possible_icing"}
+    return readings
+
+def forecast_values(row, attrs):
+    fields = {
+        "temperature": ("temperature", attrs.get("temperature_unit"), "°C"),
+        "humidity": ("humidity", "%", "%"),
+        "wind_speed": ("wind_speed", attrs.get("wind_speed_unit"), "m/s"),
+        "gust_speed": ("wind_gust_speed", attrs.get("wind_speed_unit"), "m/s"),
+        "precipitation": ("precipitation", attrs.get("precipitation_unit"), "mm"),
+    }
+    result = {}
+    for key, (field, unit, target) in fields.items():
+        value = normalize(row.get(field), unit, target)
+        if value is not None and (key == "temperature" or value >= 0):
+            if key != "humidity" or value <= 100:
+                result[key] = value
+    return result
+
+def parameter_scores(forecasts, observations):
+    result = {}
+    for parameter in ("temperature", "humidity", "wind_speed", "gust_speed"):
+        rows = [{**r, "temperature": r[parameter]} for r in forecasts if parameter in r]
+        actual = {k: v[parameter] for k, v in observations.items()
+                  if isinstance(v, dict) and parameter in v}
+        for source, scores in temperature_scores(rows, actual).items():
+            result.setdefault(source, {})[parameter] = scores
+    return result
