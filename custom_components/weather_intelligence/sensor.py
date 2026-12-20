@@ -5,7 +5,7 @@ from .const import PARAMETERS
 async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
     async_add_entities([Reading(c, entry.entry_id, key) for key in PARAMETERS if c.options.get(key)]
-                       + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]] + [Performance(c, entry.entry_id)])
+                       + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]] + [Performance(c, entry.entry_id)] + [Environmental(c, entry.entry_id, key) for key in ('radar', 'lightning') if c.options.get(key)])
 
 class Reading(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator, entry_id, key):
@@ -65,3 +65,20 @@ class Performance(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         return self.coordinator.data.get("performance", {})
+
+class Environmental(CoordinatorEntity, SensorEntity):
+    _attr_entity_category = "diagnostic"
+
+    def __init__(self, coordinator, entry_id, key):
+        super().__init__(coordinator)
+        self.key = key
+        self._attr_unique_id = f"{entry_id}_{key}_sources"
+        self._attr_name = f"Weather Intelligence {key.title()} Sources"
+
+    @property
+    def native_value(self):
+        return len(self.extra_state_attributes.get("sources", {}))
+
+    @property
+    def extra_state_attributes(self):
+        return {"sources": self.coordinator.data.get("environmental", {}).get(self.key, {})}
