@@ -38,6 +38,24 @@ def freshest(candidates, now, max_age):
              and 0 <= now - item["reported"] <= max_age]
     return max(valid, key=lambda item: item["reported"], default=None)
 
+# Only slowly changing measurements may borrow device activity.
+# The original report timestamp is never rewritten.
+SLOW_PARAMETERS = {"humidity", "rain_total", "rain_rate", "illuminance", "uv_index"}
+
+def select_reading(candidates, now, max_age, parameter):
+    direct = freshest(candidates, now, max_age)
+    if direct is not None:
+        return {**direct, "freshness": "direct"}
+    if parameter not in SLOW_PARAMETERS:
+        return None
+    valid = [item for item in candidates
+             if item["value"] is not None
+             and 0 <= now - item["reported"] <= 86400
+             and item.get("device_reported") is not None
+             and 0 <= now - item["device_reported"] <= max_age]
+    chosen = max(valid, key=lambda item: item["reported"], default=None)
+    return {**chosen, "freshness": "device_activity"} if chosen else None
+
 def warning_key(item):
     return (str(item.get("event") or item.get("awareness_type") or item.get("headline") or item["sources"][0]).strip().casefold(),
             item.get("onset"), item.get("expires"))
