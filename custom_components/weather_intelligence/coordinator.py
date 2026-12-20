@@ -22,6 +22,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.archive = {"forecasts": [], "observations": {}}
         self.last_fetch = {}
+        self.latest_forecasts = {}
         self.scores = {}
         self.parameter_scores = {}
         self.last_score = 0
@@ -214,19 +215,22 @@ class WeatherCoordinator(DataUpdateCoordinator):
                     state = self.hass.states.get(entity_id)
                     unit = state.attributes.get("temperature_unit") if state else None
                     count = 0
+                    latest = []
                     issued = dt_util.utcnow().timestamp()
                     for row in (response or {}).get(entity_id, {}).get("forecast", []):
                         valid = dt_util.parse_datetime(row.get("datetime", ""))
                         values = forecast_values(row, state.attributes if state else {})
                         if valid and values and 0 < valid.timestamp()-issued <= 48*3600:
-                            self.archive["forecasts"].append({"source": entity_id, "issued": issued,
-                               "valid": valid.timestamp(), **values})
+                            sample = {"source": entity_id, "issued": issued, "valid": valid.timestamp(), **values}
+                            self.archive["forecasts"].append(sample)
+                            latest.append({**sample, "condition": row.get("condition")})
                             count += 1
                             self.archive_dirty = True
                     if not count:
                         raise ValueError("No usable future forecast samples")
                     self.provider_status[entity_id] = {"samples": count, "fetched": issued}
                     self.last_fetch[entity_id] = issued
+                    self.latest_forecasts[entity_id] = latest
                 except Exception:
                     self.provider_status[entity_id] = {**self.provider_status.get(entity_id, {}), "error": "forecast_unavailable"}
                     _LOGGER.warning("Unable to retrieve forecast for %s", entity_id, exc_info=True)
