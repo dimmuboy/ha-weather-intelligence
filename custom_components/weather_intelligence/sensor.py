@@ -34,6 +34,7 @@ class Reading(CoordinatorEntity, SensorEntity):
         return self.coordinator.data["readings"].get(self.key) or {}
 
 class Accuracy(CoordinatorEntity, SensorEntity):
+    _attr_icon = "mdi:chart-line"
     def __init__(self, coordinator, entry_id, source):
         super().__init__(coordinator)
         self.source = source
@@ -50,6 +51,8 @@ class Accuracy(CoordinatorEntity, SensorEntity):
         return {**self.coordinator.data["scores"].get(self.source, {}), "parameter_scores": self.coordinator.data.get("parameter_scores", {}).get(self.source, {}), "forecast_status": self.coordinator.data.get("provider_status", {}).get(self.source, {})}
 
 class Performance(CoordinatorEntity, SensorEntity):
+    _attr_icon = "mdi:speedometer"
+    _attr_entity_registry_enabled_default = True
     _attr_entity_category = "diagnostic"
     _attr_native_unit_of_measurement = "ms"
     _attr_name = "Weather Intelligence Update Duration"
@@ -67,11 +70,13 @@ class Performance(CoordinatorEntity, SensorEntity):
         return self.coordinator.data.get("performance", {})
 
 class Environmental(CoordinatorEntity, SensorEntity):
+    _attr_entity_registry_enabled_default = True
     _attr_entity_category = "diagnostic"
 
     def __init__(self, coordinator, entry_id, key):
         super().__init__(coordinator)
         self.key = key
+        self._attr_icon = "mdi:radar" if key == "radar" else "mdi:weather-lightning"
         self._attr_unique_id = f"{entry_id}_{key}_sources"
         self._attr_name = f"Weather Intelligence {key.title()} Sources"
 
