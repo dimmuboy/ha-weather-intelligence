@@ -4,10 +4,11 @@ from datetime import timedelta
 from homeassistant.core import callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from .const import DOMAIN, PARAMETERS
-from .engine import normalize, freshest, merge_warnings, temperature_scores, continuous_rain
+from .engine import normalize, select_reading, merge_warnings, temperature_scores, continuous_rain
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +32,21 @@ class WeatherCoordinator(DataUpdateCoordinator):
 
     def readings(self, now):
         result = {}
+        registry = er.async_get(self.hass)
+        # Activity is scoped to the same registered device, not another transport
+        # or a model. Only configured physical measurement candidates are used.
+        device_activity = {}
+        devices = {}
+        for entity_id in {e for k in PARAMETERS for e in self.options.get(k, [])}:
+            entry = registry.async_get(entity_id)
+            state = self.hass.states.get(entity_id)
+            if not entry or not entry.device_id or not state:
+                continue
+            devices[entity_id] = entry.device_id
+            if state.state not in ("unknown", "unavailable"):
+                device_activity[entry.device_id] = max(
+                    device_activity.get(entry.device_id, 0),
+                    state.last_reported.timestamp())
         for key, (_, unit) in PARAMETERS.items():
             items = []
             for entity_id in self.options.get(key, []):
@@ -43,8 +59,9 @@ class WeatherCoordinator(DataUpdateCoordinator):
                     or (key in ("temperature", "dew_point") and not -90 <= value <= 70)):
                     value = None
                 items.append({"entity_id": entity_id, "value": value,
-                              "reported": state.last_reported.timestamp()})
-            result[key] = freshest(items, now, self.options["max_age_minutes"] * 60)
+                              "reported": state.last_reported.timestamp(),
+                              "device_reported": device_activity.get(devices.get(entity_id))})
+            result[key] = select_reading(items, now, self.options["max_age_minutes"] * 60, key)
         result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], self.archive.get("rain_baseline"))
         return result
 
