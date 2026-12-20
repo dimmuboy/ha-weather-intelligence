@@ -3,7 +3,7 @@ from homeassistant.const import Platform
 from .coordinator import WeatherCoordinator
 from .frontend import async_register_frontend
 
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.WEATHER]
 
 async def async_setup_entry(hass, entry):
     logging.getLogger(__name__).debug("Weather Intelligence setup; module=%s", __file__)
