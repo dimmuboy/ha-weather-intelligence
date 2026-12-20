@@ -37,3 +37,14 @@ def test_rain_switch_and_reset():
     assert a["value"] == 3
     a, state = engine.continuous_rain(row("b", 0, 5), state)
     assert a["value"] == 3
+
+def test_device_activity_fallback():
+    row = {"value": 0, "reported": 100, "device_reported": 990}
+    assert engine.select_reading([row], 1000, 60, "uv_index")["freshness"] == "device_activity"
+    assert engine.select_reading([row], 1000, 60, "uv_index")["reported"] == 100
+    assert engine.select_reading([row], 1000, 60, "wind_speed") is None
+    assert engine.select_reading([{**row, "device_reported": 800}], 1000, 60, "humidity") is None
+    assert engine.select_reading([{**row, "value": None}], 1000, 60, "humidity") is None
+    assert engine.select_reading([row], 90000, 60, "humidity") is None
+    fresh = {"value": 1, "reported": 980}
+    assert engine.select_reading([row, fresh], 1000, 60, "humidity")["freshness"] == "direct"
