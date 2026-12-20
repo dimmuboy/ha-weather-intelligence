@@ -124,4 +124,7 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
 
     def _handle_coordinator_update(self):
         super()._handle_coordinator_update()
-        self.async_update_listeners({"hourly", "daily"})
+        signature = tuple(sorted(self.coordinator.last_fetch.items()))
+        if signature != getattr(self, "_forecast_signature", None):
+            self._forecast_signature = signature
+            self.hass.async_create_task(self.async_update_listeners({"hourly", "daily"}))
