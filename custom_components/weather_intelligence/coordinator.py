@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import json
 from time import perf_counter, process_time
 from datetime import timedelta
 from homeassistant.core import callback
@@ -30,6 +31,10 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.event_count = 0
         self.event_seconds = 0.0
         self.last_metrics = 0
+        self.cycle_samples = []
+        self.event_max_ms = 0.0
+        self.last_prune = 0
+        self.radar_history = {}
 
     async def async_load(self):
         saved = await self.store.async_load()
@@ -82,7 +87,13 @@ class WeatherCoordinator(DataUpdateCoordinator):
             if stamp and stamp.tzinfo and dbz is not None:
                 age = now - stamp.timestamp()
                 if 0 <= age <= 1800:
+                    history = self.radar_history.setdefault(entity_id, [])
+                    if not history or stamp.timestamp() > history[-1][0]:
+                        history.append((stamp.timestamp(), dbz))
+                    history[:] = [item for item in history if item[0] >= now - 3600][-12:]
                     radar[entity_id] = {"max_dbz": dbz, "timestamp": state.state,
+                        "regional_dbz_change": round(dbz - history[0][1], 1) if len(history) > 1 else None,
+                        "trend_minutes": round((history[-1][0] - history[0][0]) / 60, 1) if history else 0,
                         "bbox": {k: state.attributes.get(k) for k in
                                  ("bbox_south", "bbox_west", "bbox_north", "bbox_east")}}
         lightning = {}
@@ -133,7 +144,9 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.data = {**self.data, "readings": self.readings(now), "warnings": self.warnings(now)}
         self.async_update_listeners()
         self.event_count += 1
-        self.event_seconds += perf_counter() - started
+        elapsed = perf_counter() - started
+        self.event_seconds += elapsed
+        self.event_max_ms = max(self.event_max_ms, elapsed * 1000)
 
     @callback
     def stop_listeners(self):
@@ -189,19 +202,28 @@ class WeatherCoordinator(DataUpdateCoordinator):
                     self.provider_status[entity_id] = {**self.provider_status.get(entity_id, {}), "error": "forecast_unavailable"}
                     _LOGGER.warning("Unable to retrieve forecast for %s", entity_id, exc_info=True)
         fetch_ms = (perf_counter() - fetch_started) * 1000
-        cutoff = now - self.options["retention_days"] * 86400
-        self.archive["forecasts"] = [r for r in self.archive["forecasts"] if r["issued"] >= cutoff]
-        self.archive["observations"] = {k:v for k,v in self.archive["observations"].items() if int(k)>=cutoff}
-        self.archive["parameter_observations"] = {k:v for k,v in self.archive.get("parameter_observations", {}).items() if int(k)>=cutoff}
+        if now - self.last_prune >= 3600:
+            cutoff = now - self.options["retention_days"] * 86400
+            self.archive["forecasts"] = [r for r in self.archive["forecasts"] if r["issued"] >= cutoff]
+            self.archive["observations"] = {k:v for k,v in self.archive["observations"].items() if int(k)>=cutoff}
+            self.archive["parameter_observations"] = {k:v for k,v in self.archive.get("parameter_observations", {}).items() if int(k)>=cutoff}
+            self.last_prune = now
         self.store.async_delay_save(lambda: self.archive, 10)
         score_started = perf_counter()
         if now - self.last_score >= 3600:
             self.scores = await self.hass.async_add_executor_job(temperature_scores, [r for r in self.archive["forecasts"] if "temperature" in r], dict(self.archive["observations"]))
             self.parameter_scores = await self.hass.async_add_executor_job(parameter_scores, list(self.archive["forecasts"]), dict(self.archive["parameter_observations"]))
             self.last_score = now
+        self.cycle_samples.append((perf_counter()-started)*1000)
         if now - self.last_metrics >= 300:
+            snapshot = {**self.archive, "forecasts": list(self.archive["forecasts"]), "observations": dict(self.archive["observations"]), "parameter_observations": dict(self.archive.get("parameter_observations", {}))}
+            archive_bytes = await self.hass.async_add_executor_job(lambda: len(json.dumps(snapshot, ensure_ascii=False).encode("utf-8")))
             self.performance = {"cycle_ms": round((perf_counter()-started)*1000, 2),
                 "process_cpu_ms_during_cycle": round((process_time()-cpu_started)*1000, 2),
+                "cycle_mean_ms": round(sum(self.cycle_samples)/len(self.cycle_samples), 2),
+                "cycle_max_ms": round(max(self.cycle_samples), 2),
+                "event_max_ms": round(self.event_max_ms, 2),
+                "archive_json_bytes_estimate": archive_bytes,
                 "fetch_ms": round(fetch_ms, 2), "score_ms": round((perf_counter()-score_started)*1000, 2),
                 "event_count": self.event_count, "event_processing_ms": round(self.event_seconds*1000, 2),
                 "forecast_rows": len(self.archive["forecasts"]), "observation_rows": len(self.archive["observations"]),
@@ -209,5 +231,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
             self.last_metrics = now
             self.event_count = 0
             self.event_seconds = 0.0
+            self.event_max_ms = 0.0
+            self.cycle_samples.clear()
         return {"performance": self.performance, "readings": self.readings(dt_util.utcnow().timestamp()), "warnings": self.warnings(now),
                 "environmental": self.environmental(now), "scores": self.scores, "parameter_scores": self.parameter_scores, "provider_status": dict(self.provider_status)}
