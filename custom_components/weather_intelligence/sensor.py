@@ -47,4 +47,4 @@ class Accuracy(CoordinatorEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        return {**self.coordinator.data["scores"].get(self.source, {}), "forecast_status": self.coordinator.data.get("provider_status", {}).get(self.source, {})}
+        return {**self.coordinator.data["scores"].get(self.source, {}), "parameter_scores": self.coordinator.data.get("parameter_scores", {}).get(self.source, {}), "forecast_status": self.coordinator.data.get("provider_status", {}).get(self.source, {})}
