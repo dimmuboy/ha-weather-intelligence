@@ -6,7 +6,7 @@ from .frontend import async_register_frontend
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
 
 async def async_setup_entry(hass, entry):
-    logging.getLogger(__name__).warning("Weather Intelligence alpha.6.2 setup; module=%s", __file__)
+    logging.getLogger(__name__).debug("Weather Intelligence setup; module=%s", __file__)
     await async_register_frontend(hass)
     coordinator = WeatherCoordinator(hass, entry)
     await coordinator.async_load()
