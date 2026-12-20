@@ -1,0 +1,92 @@
+"""Native weather entity with a conservative multi-provider hourly forecast."""
+from datetime import datetime, timezone
+from collections import Counter
+from homeassistant.components.weather import WeatherEntity, WeatherEntityFeature
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.const import UnitOfTemperature, UnitOfPressure, UnitOfSpeed, UnitOfPrecipitationDepth
+from homeassistant.util import dt as dt_util
+
+CONDITIONS = {"clear-night", "cloudy", "exceptional", "fog", "hail", "lightning", "lightning-rainy", "partlycloudy", "pouring", "rainy", "snowy", "snowy-rainy", "sunny", "windy", "windy-variant"}
+
+async def async_setup_entry(hass, entry, async_add_entities):
+    async_add_entities([IntelligenceWeather(entry.runtime_data, entry.entry_id)])
+
+class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
+    _attr_name = "Weather Intelligence"
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_pressure_unit = UnitOfPressure.HPA
+    _attr_native_wind_speed_unit = UnitOfSpeed.METERS_PER_SECOND
+    _attr_native_precipitation_unit = UnitOfPrecipitationDepth.MILLIMETERS
+    _attr_supported_features = WeatherEntityFeature.FORECAST_HOURLY
+
+    def __init__(self, coordinator, entry_id):
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry_id}_weather"
+
+    def reading(self, key):
+        return (self.coordinator.data.get("readings", {}).get(key) or {}).get("value")
+
+    @property
+    def native_temperature(self):
+        return self.reading("temperature")
+
+    @property
+    def humidity(self):
+        return self.reading("humidity")
+
+    @property
+    def native_pressure(self):
+        return self.reading("pressure")
+
+    @property
+    def native_wind_speed(self):
+        return self.reading("wind_speed")
+
+    @property
+    def native_wind_gust_speed(self):
+        return self.reading("gust_speed")
+
+    @property
+    def wind_bearing(self):
+        return self.reading("wind_direction")
+
+    @property
+    def condition(self):
+        states = [self.hass.states.get(e) for e in self.coordinator.options["providers"]]
+        valid = [s.state for s in states if s and s.state in CONDITIONS]
+        return Counter(valid).most_common(1)[0][0] if valid else None
+
+    async def async_forecast_hourly(self):
+        now = dt_util.utcnow().timestamp()
+        groups = {}
+        for source, rows in self.coordinator.latest_forecasts.items():
+            for row in rows:
+                if row["valid"] <= now or now - row["issued"] > max(3600, self.coordinator.options["forecast_interval"] * 120):
+                    continue
+                groups.setdefault(row["valid"], {})[source] = row
+        result = []
+        for valid, sources in sorted(groups.items()):
+            item = {"datetime": datetime.fromtimestamp(valid, timezone.utc).isoformat()}
+            for key, output in (("temperature", "native_temperature"), ("humidity", "humidity"), ("wind_speed", "native_wind_speed"), ("gust_speed", "native_wind_gust_speed"), ("precipitation", "native_precipitation")):
+                values = []
+                for source, row in sources.items():
+                    if key not in row:
+                        continue
+                    lead = (valid - row["issued"]) / 3600
+                    horizon = str(min((1,6,12,24,48), key=lambda h: abs(h-lead)))
+                    score = self.coordinator.parameter_scores.get(source, {}).get(key, {}).get(horizon, {})
+                    # Until all providers have comparable evidence, use equal weights.
+                    values.append((row[key], score))
+                if values:
+                    trained = all(s.get("samples", 0) >= 20 for _, s in values)
+                    weights = [1/max(0.5, s["mae"]) if trained else 1 for _, s in values]
+                    item[output] = round(sum(v*w for (v,_),w in zip(values,weights))/sum(weights), 2)
+            conditions = [r.get("condition") for r in sources.values() if r.get("condition") in CONDITIONS]
+            if conditions:
+                item["condition"] = Counter(conditions).most_common(1)[0][0]
+            result.append(item)
+        return result
+
+    def _handle_coordinator_update(self):
+        super()._handle_coordinator_update()
+        self.async_update_listeners({"hourly"})
