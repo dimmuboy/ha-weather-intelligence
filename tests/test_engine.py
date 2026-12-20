@@ -48,3 +48,14 @@ def test_device_activity_fallback():
     assert engine.select_reading([row], 90000, 60, "humidity") is None
     fresh = {"value": 1, "reported": 980}
     assert engine.select_reading([row, fresh], 1000, 60, "humidity")["freshness"] == "direct"
+
+def test_parameter_scores():
+    rows = [{"source": "a", "issued": 0, "valid": 172800, "wind_speed": 5}]
+    assert engine.parameter_scores(rows, {"172800": {"wind_speed": 3}})["a"]["wind_speed"]["48"]["mae"] == 2
+
+def test_frost_flags():
+    readings = {"temperature": {"value": 0}, "humidity": {"value": 95}, "wind_speed": {"value": 0}}
+    assert engine.frost_flags(readings)["wind_speed"]["quality"] == "possible_icing"
+
+def test_forecast_values():
+    assert engine.forecast_values({"wind_speed": 36, "humidity": 90}, {"wind_speed_unit": "km/h"}) == {"wind_speed": 10, "humidity": 90}
