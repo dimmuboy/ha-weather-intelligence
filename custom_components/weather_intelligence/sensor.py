@@ -86,7 +86,7 @@ class Environmental(CoordinatorEntity, SensorEntity):
         self.key = key
         self._attr_icon = {"radar": "mdi:radar", "lightning": "mdi:weather-lightning", "air_quality": "mdi:air-filter", "modeled_uv": "mdi:sun-wireless"}[key]
         self._attr_unique_id = f"{entry_id}_{key}_sources"
-        self._attr_name = f"Weather Intelligence {key.title()} Sources"
+        self._attr_name = f"Weather Intelligence {key.replace('_', ' ').title()} Sources"
 
     @property
     def native_value(self):
