@@ -17,7 +17,7 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
     _attr_native_pressure_unit = UnitOfPressure.HPA
     _attr_native_wind_speed_unit = UnitOfSpeed.METERS_PER_SECOND
     _attr_native_precipitation_unit = UnitOfPrecipitationDepth.MILLIMETERS
-    _attr_supported_features = WeatherEntityFeature.FORECAST_HOURLY
+    _attr_supported_features = WeatherEntityFeature.FORECAST_HOURLY | WeatherEntityFeature.FORECAST_DAILY
 
     def __init__(self, coordinator, entry_id):
         super().__init__(coordinator)
@@ -87,6 +87,32 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
             result.append(item)
         return result
 
+    async def async_forecast_daily(self):
+        groups = {}
+        for row in await self.async_forecast_hourly():
+            stamp = dt_util.as_local(datetime.fromisoformat(row["datetime"]))
+            groups.setdefault(stamp.date(), []).append(row)
+        result = []
+        for day, rows in sorted(groups.items()):
+            # Never present a partial day as a complete daily forecast.
+            if len(rows) < 23:
+                continue
+            temps = [r["native_temperature"] for r in rows if "native_temperature" in r]
+            if len(temps) != len(rows):
+                continue
+            item = {"datetime": rows[0]["datetime"], "native_temperature": max(temps),
+                    "native_templow": min(temps)}
+            conditions = [r["condition"] for r in rows if r.get("condition") not in (None, "clear-night")]
+            if conditions:
+                item["condition"] = Counter(conditions).most_common(1)[0][0]
+            for key, reducer in (("native_precipitation", sum), ("native_wind_gust_speed", max),
+                                 ("native_wind_speed", max), ("humidity", lambda v: sum(v)/len(v))):
+                values = [r[key] for r in rows if key in r]
+                if len(values) == len(rows):
+                    item[key] = round(reducer(values), 2)
+            result.append(item)
+        return result
+
     def _handle_coordinator_update(self):
         super()._handle_coordinator_update()
-        self.async_update_listeners({"hourly"})
+        self.async_update_listeners({"hourly", "daily"})
