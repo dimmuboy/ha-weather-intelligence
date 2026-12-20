@@ -10,7 +10,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from .const import DOMAIN, PARAMETERS
-from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores
+from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -199,6 +199,16 @@ class WeatherCoordinator(DataUpdateCoordinator):
                     if key not in target:
                         target[key] = value
                         self.archive_dirty = True
+        rain = readings.get("rain_total")
+        if now % 3600 < 300 and rain and rain.get("freshness") == "direct" and not rain.get("quality"):
+            boundary = {"bucket": int(bucket), "source": rain["entity_id"], "raw": rain.get("raw_value")}
+            previous = self.archive.get("rain_hour_boundary")
+            if boundary["raw"] is not None and (not previous or previous["bucket"] < boundary["bucket"]):
+                amount = hourly_rain(previous, boundary)
+                if amount is not None:
+                    self.archive.setdefault("parameter_observations", {}).setdefault(str(previous["bucket"]), {})["precipitation"] = amount
+                self.archive["rain_hour_boundary"] = boundary
+                self.archive_dirty = True
         fetch_started = perf_counter()
         for entity_id in self.options["providers"]:
             if now - self.last_fetch.get(entity_id, 0) >= self.options["forecast_interval"] * 60:
@@ -250,7 +260,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
         score_started = perf_counter()
         if now - self.last_score >= 3600:
             self.scores = await self.hass.async_add_executor_job(temperature_scores, [r for r in self.archive["forecasts"] if "temperature" in r], dict(self.archive["observations"]))
-            self.parameter_scores = await self.hass.async_add_executor_job(parameter_scores, list(self.archive["forecasts"]), dict(self.archive["parameter_observations"]))
+            self.parameter_scores = await self.hass.async_add_executor_job(parameter_scores, list(self.archive["forecasts"]), dict(self.archive.get("parameter_observations", {})))
             self.last_score = now
         score_ms = (perf_counter()-score_started)*1000
         if now - self.last_metrics >= 300:
