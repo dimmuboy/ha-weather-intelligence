@@ -1,5 +1,6 @@
 import logging
 import asyncio
+from time import perf_counter, process_time
 from datetime import timedelta
 from homeassistant.core import callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -25,6 +26,10 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.last_score = 0
         self.provider_status = {}
         self._unsub = None
+        self.performance = {}
+        self.event_count = 0
+        self.event_seconds = 0.0
+        self.last_metrics = 0
 
     async def async_load(self):
         saved = await self.store.async_load()
@@ -96,10 +101,13 @@ class WeatherCoordinator(DataUpdateCoordinator):
     def _changed(self, event):
         if self.data is None:
             return
+        started = perf_counter()
         now = dt_util.utcnow().timestamp()
         # Avoid resetting the coordinator refresh timer on frequent sensor events.
         self.data = {**self.data, "readings": self.readings(now), "warnings": self.warnings(now)}
         self.async_update_listeners()
+        self.event_count += 1
+        self.event_seconds += perf_counter() - started
 
     @callback
     def stop_listeners(self):
@@ -108,6 +116,8 @@ class WeatherCoordinator(DataUpdateCoordinator):
             self._unsub = None
 
     async def _async_update_data(self):
+        started = perf_counter()
+        cpu_started = process_time()
         now = dt_util.utcnow().timestamp()
         readings = self.readings(now)
         bucket = str(int(now // 3600) * 3600)
@@ -121,6 +131,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
                         and not readings[k].get("quality")}
             if observed:
                 self.archive.setdefault("parameter_observations", {}).setdefault(bucket, observed)
+        fetch_started = perf_counter()
         for entity_id in self.options["providers"]:
             if now - self.last_fetch.get(entity_id, 0) >= self.options["forecast_interval"] * 60:
                 state = self.hass.states.get(entity_id)
@@ -151,14 +162,26 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 except Exception:
                     self.provider_status[entity_id] = {**self.provider_status.get(entity_id, {}), "error": "forecast_unavailable"}
                     _LOGGER.warning("Unable to retrieve forecast for %s", entity_id, exc_info=True)
+        fetch_ms = (perf_counter() - fetch_started) * 1000
         cutoff = now - self.options["retention_days"] * 86400
         self.archive["forecasts"] = [r for r in self.archive["forecasts"] if r["issued"] >= cutoff]
         self.archive["observations"] = {k:v for k,v in self.archive["observations"].items() if int(k)>=cutoff}
         self.archive["parameter_observations"] = {k:v for k,v in self.archive.get("parameter_observations", {}).items() if int(k)>=cutoff}
         self.store.async_delay_save(lambda: self.archive, 10)
+        score_started = perf_counter()
         if now - self.last_score >= 3600:
             self.scores = await self.hass.async_add_executor_job(temperature_scores, [r for r in self.archive["forecasts"] if "temperature" in r], dict(self.archive["observations"]))
             self.parameter_scores = await self.hass.async_add_executor_job(parameter_scores, list(self.archive["forecasts"]), dict(self.archive["parameter_observations"]))
             self.last_score = now
-        return {"readings": self.readings(dt_util.utcnow().timestamp()), "warnings": self.warnings(now),
+        if now - self.last_metrics >= 300:
+            self.performance = {"cycle_ms": round((perf_counter()-started)*1000, 2),
+                "process_cpu_ms_during_cycle": round((process_time()-cpu_started)*1000, 2),
+                "fetch_ms": round(fetch_ms, 2), "score_ms": round((perf_counter()-score_started)*1000, 2),
+                "event_count": self.event_count, "event_processing_ms": round(self.event_seconds*1000, 2),
+                "forecast_rows": len(self.archive["forecasts"]), "observation_rows": len(self.archive["observations"]),
+                "sampled_at": now}
+            self.last_metrics = now
+            self.event_count = 0
+            self.event_seconds = 0.0
+        return {"performance": self.performance, "readings": self.readings(dt_util.utcnow().timestamp()), "warnings": self.warnings(now),
                 "scores": self.scores, "parameter_scores": self.parameter_scores, "provider_status": dict(self.provider_status)}
