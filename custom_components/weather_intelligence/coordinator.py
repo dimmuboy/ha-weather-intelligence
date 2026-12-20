@@ -8,7 +8,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from .const import DOMAIN, PARAMETERS
-from .engine import normalize, select_reading, merge_warnings, temperature_scores, continuous_rain
+from .engine import normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -21,6 +21,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.archive = {"forecasts": [], "observations": {}}
         self.last_fetch = 0
         self.scores = {}
+        self.parameter_scores = {}
         self.last_score = 0
         self.provider_status = {}
         self._unsub = None
@@ -63,7 +64,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
                               "device_reported": device_activity.get(devices.get(entity_id))})
             result[key] = select_reading(items, now, self.options["max_age_minutes"] * 60, key)
         result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], self.archive.get("rain_baseline"))
-        return result
+        return frost_flags(result)
 
     def warnings(self, now):
         items = []
@@ -114,6 +115,12 @@ class WeatherCoordinator(DataUpdateCoordinator):
             # One observation close to the start of each hour; do not overwrite.
             if now % 3600 < 300:
                 self.archive["observations"].setdefault(bucket, readings["temperature"]["value"])
+        if now % 3600 < 300:
+            observed = {k: readings[k]["value"] for k in ("temperature", "humidity", "wind_speed", "gust_speed")
+                        if readings.get(k) and readings[k].get("freshness") == "direct"
+                        and not readings[k].get("quality")}
+            if observed:
+                self.archive.setdefault("parameter_observations", {}).setdefault(bucket, observed)
         if now - self.last_fetch >= self.options["forecast_interval"] * 60:
             for entity_id in self.options["providers"]:
                 try:
@@ -127,10 +134,10 @@ class WeatherCoordinator(DataUpdateCoordinator):
                     issued = dt_util.utcnow().timestamp()
                     for row in (response or {}).get(entity_id, {}).get("forecast", []):
                         valid = dt_util.parse_datetime(row.get("datetime", ""))
-                        temp = normalize(row.get("temperature"), unit, "°C")
-                        if valid and temp is not None and 0 < valid.timestamp()-issued <= 48*3600:
+                        values = forecast_values(row, state.attributes if state else {})
+                        if valid and values and 0 < valid.timestamp()-issued <= 48*3600:
                             self.archive["forecasts"].append({"source": entity_id, "issued": issued,
-                               "valid": valid.timestamp(), "temperature": temp})
+                               "valid": valid.timestamp(), **values})
                             count += 1
                     self.provider_status[entity_id] = {"samples": count, "fetched": issued}
                 except Exception:
@@ -140,9 +147,11 @@ class WeatherCoordinator(DataUpdateCoordinator):
         cutoff = now - self.options["retention_days"] * 86400
         self.archive["forecasts"] = [r for r in self.archive["forecasts"] if r["issued"] >= cutoff]
         self.archive["observations"] = {k:v for k,v in self.archive["observations"].items() if int(k)>=cutoff}
+        self.archive["parameter_observations"] = {k:v for k,v in self.archive.get("parameter_observations", {}).items() if int(k)>=cutoff}
         self.store.async_delay_save(lambda: self.archive, 10)
         if now - self.last_score >= 3600:
-            self.scores = await self.hass.async_add_executor_job(temperature_scores, list(self.archive["forecasts"]), dict(self.archive["observations"]))
+            self.scores = await self.hass.async_add_executor_job(temperature_scores, [r for r in self.archive["forecasts"] if "temperature" in r], dict(self.archive["observations"]))
+            self.parameter_scores = await self.hass.async_add_executor_job(parameter_scores, list(self.archive["forecasts"]), dict(self.archive["parameter_observations"]))
             self.last_score = now
         return {"readings": self.readings(dt_util.utcnow().timestamp()), "warnings": self.warnings(now),
-                "scores": self.scores, "provider_status": dict(self.provider_status)}
+                "scores": self.scores, "parameter_scores": self.parameter_scores, "provider_status": dict(self.provider_status)}
