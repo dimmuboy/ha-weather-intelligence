@@ -19,7 +19,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
                          update_interval=timedelta(minutes=1))
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.archive = {"forecasts": [], "observations": {}}
-        self.last_fetch = 0
+        self.last_fetch = {}
         self.scores = {}
         self.parameter_scores = {}
         self.last_score = 0
@@ -121,8 +121,13 @@ class WeatherCoordinator(DataUpdateCoordinator):
                         and not readings[k].get("quality")}
             if observed:
                 self.archive.setdefault("parameter_observations", {}).setdefault(bucket, observed)
-        if now - self.last_fetch >= self.options["forecast_interval"] * 60:
-            for entity_id in self.options["providers"]:
+        for entity_id in self.options["providers"]:
+            if now - self.last_fetch.get(entity_id, 0) >= self.options["forecast_interval"] * 60:
+                state = self.hass.states.get(entity_id)
+                if state is None or state.state in ("unknown", "unavailable"):
+                    self.provider_status[entity_id] = {
+                        **self.provider_status.get(entity_id, {}), "error": "provider_not_ready"}
+                    continue
                 try:
                     async with asyncio.timeout(20):
                         response = await self.hass.services.async_call(
@@ -139,11 +144,13 @@ class WeatherCoordinator(DataUpdateCoordinator):
                             self.archive["forecasts"].append({"source": entity_id, "issued": issued,
                                "valid": valid.timestamp(), **values})
                             count += 1
+                    if not count:
+                        raise ValueError("No usable future forecast samples")
                     self.provider_status[entity_id] = {"samples": count, "fetched": issued}
+                    self.last_fetch[entity_id] = issued
                 except Exception:
-                    self.provider_status[entity_id] = {"error": "forecast_unavailable"}
+                    self.provider_status[entity_id] = {**self.provider_status.get(entity_id, {}), "error": "forecast_unavailable"}
                     _LOGGER.warning("Unable to retrieve forecast for %s", entity_id, exc_info=True)
-            self.last_fetch = now
         cutoff = now - self.options["retention_days"] * 86400
         self.archive["forecasts"] = [r for r in self.archive["forecasts"] if r["issued"] >= cutoff]
         self.archive["observations"] = {k:v for k,v in self.archive["observations"].items() if int(k)>=cutoff}
