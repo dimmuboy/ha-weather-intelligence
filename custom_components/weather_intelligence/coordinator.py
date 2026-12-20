@@ -9,7 +9,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from .const import DOMAIN, PARAMETERS
-from .engine import normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores
+from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -71,6 +71,32 @@ class WeatherCoordinator(DataUpdateCoordinator):
         result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], self.archive.get("rain_baseline"))
         return frost_flags(result)
 
+    def environmental(self, now):
+        radar = {}
+        for entity_id in self.options.get("radar", []):
+            state = self.hass.states.get(entity_id)
+            if not state or state.state in ("unknown", "unavailable"):
+                continue
+            stamp = dt_util.parse_datetime(state.state)
+            dbz = number(state.attributes.get("max_dbz"))
+            if stamp and stamp.tzinfo and dbz is not None:
+                age = now - stamp.timestamp()
+                if 0 <= age <= 1800:
+                    radar[entity_id] = {"max_dbz": dbz, "timestamp": state.state,
+                        "bbox": {k: state.attributes.get(k) for k in
+                                 ("bbox_south", "bbox_west", "bbox_north", "bbox_east")}}
+        lightning = {}
+        for entity_id in self.options.get("lightning", []):
+            state = self.hass.states.get(entity_id)
+            if not state:
+                continue
+            value = number(state.state)
+            if value is not None:
+                lightning[entity_id] = {"value": value,
+                    "unit": state.attributes.get("unit_of_measurement"),
+                    "reported": state.last_reported.isoformat()}
+        return {"radar": radar, "lightning": lightning}
+
     def warnings(self, now):
         items = []
         for entity_id in self.options.get("warnings", []):
@@ -93,7 +119,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
 
     @callback
     def start_listeners(self):
-        ids = list({e for k in (*PARAMETERS, "warnings", "lightning", "radar") for e in self.options.get(k, [])})
+        ids = list({e for k in (*PARAMETERS, "warnings") for e in self.options.get(k, [])})
         if ids:
             self._unsub = async_track_state_change_event(self.hass, ids, self._changed)
 
@@ -184,4 +210,4 @@ class WeatherCoordinator(DataUpdateCoordinator):
             self.event_count = 0
             self.event_seconds = 0.0
         return {"performance": self.performance, "readings": self.readings(dt_util.utcnow().timestamp()), "warnings": self.warnings(now),
-                "scores": self.scores, "parameter_scores": self.parameter_scores, "provider_status": dict(self.provider_status)}
+                "environmental": self.environmental(now), "scores": self.scores, "parameter_scores": self.parameter_scores, "provider_status": dict(self.provider_status)}
