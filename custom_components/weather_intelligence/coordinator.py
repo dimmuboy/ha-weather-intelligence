@@ -120,7 +120,15 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 lightning[entity_id] = {"value": value,
                     "unit": state.attributes.get("unit_of_measurement"),
                     "reported": state.last_reported.isoformat()}
-        return {"radar": radar, "lightning": lightning}
+        result = {"radar": radar, "lightning": lightning}
+        for key in ("air_quality", "modeled_uv"):
+            sources = {}
+            for entity_id in self.options.get(key, []):
+                state = self.hass.states.get(entity_id)
+                if state and state.state not in ("unknown", "unavailable"):
+                    sources[entity_id] = {"value": state.state, "unit": state.attributes.get("unit_of_measurement"), "reported": state.last_reported.isoformat()}
+            result[key] = sources
+        return result
 
     def warnings(self, now):
         items = []
