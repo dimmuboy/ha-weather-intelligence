@@ -7,7 +7,7 @@ from .const import PARAMETERS
 async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
     entities = ([Reading(c, entry.entry_id, key) for key in PARAMETERS if c.options.get(key)]
-                       + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]] + [Performance(c, entry.entry_id)] + [Environmental(c, entry.entry_id, key) for key in ('radar', 'lightning') if c.options.get(key)])
+                       + [Accuracy(c, entry.entry_id, source) for source in c.options["providers"]] + [Performance(c, entry.entry_id)] + [Environmental(c, entry.entry_id, key) for key in ('radar', 'lightning', 'air_quality', 'modeled_uv') if c.options.get(key)])
     logging.getLogger(__name__).debug("Sensor setup: %s entities; diagnostics: %s", len(entities), [e.name for e in entities if isinstance(e, (Performance, Environmental))])
     async_add_entities(entities)
 
@@ -84,7 +84,7 @@ class Environmental(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator, entry_id, key):
         super().__init__(coordinator)
         self.key = key
-        self._attr_icon = "mdi:radar" if key == "radar" else "mdi:weather-lightning"
+        self._attr_icon = {"radar": "mdi:radar", "lightning": "mdi:weather-lightning", "air_quality": "mdi:air-filter", "modeled_uv": "mdi:sun-wireless"}[key]
         self._attr_unique_id = f"{entry_id}_{key}_sources"
         self._attr_name = f"Weather Intelligence {key.title()} Sources"
 
