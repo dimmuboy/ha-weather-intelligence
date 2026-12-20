@@ -156,10 +156,38 @@ def forecast_values(row, attrs):
 
 def parameter_scores(forecasts, observations):
     result = {}
-    for parameter in ("temperature", "humidity", "wind_speed", "gust_speed"):
+    for parameter in ("temperature", "humidity", "wind_speed", "gust_speed", "precipitation"):
         rows = [{**r, "temperature": r[parameter]} for r in forecasts if parameter in r]
         actual = {k: v[parameter] for k, v in observations.items()
                   if isinstance(v, dict) and parameter in v}
         for source, scores in temperature_scores(rows, actual).items():
             result.setdefault(source, {})[parameter] = scores
     return result
+
+def hourly_rain(previous, current):
+    """Only compare adjacent hourly boundaries from the same physical counter."""
+    if not previous or not current:
+        return None
+    if previous["source"] != current["source"]:
+        return None
+    if current["bucket"] - previous["bucket"] != 3600:
+        return None
+    delta = current["raw"] - previous["raw"]
+    return round(delta, 4) if delta >= 0 else None
+
+def blend_values(values, parameter):
+    """Return weighted estimate and transparent diagnostics."""
+    if not values:
+        return None, {}
+    trained = all(score.get("samples", 0) >= 20 for _, score in values.values())
+    floor = {"temperature": 0.5, "humidity": 2, "wind_speed": 0.3,
+             "gust_speed": 0.3, "precipitation": 0.2}.get(parameter, 0.5)
+    weights = {source: 1 / max(floor, score["mae"]) if trained else 1
+               for source, (_, score) in values.items()}
+    total = sum(weights.values())
+    weights = {source: weight / total for source, weight in weights.items()}
+    numbers = [v for v, _ in values.values()]
+    return round(sum(values[s][0] * w for s, w in weights.items()), 2), {
+        "weights": {s: round(w, 4) for s, w in weights.items()},
+        "spread": round(max(numbers) - min(numbers), 3),
+        "sources": len(numbers), "trained": trained}
