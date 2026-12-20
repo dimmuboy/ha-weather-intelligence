@@ -1,6 +1,7 @@
 """Native weather entity with a conservative multi-provider hourly forecast."""
 from datetime import datetime, timezone
 from collections import Counter
+from .engine import blend_values
 from homeassistant.components.weather import WeatherEntity, WeatherEntityFeature
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.const import UnitOfTemperature, UnitOfPressure, UnitOfSpeed, UnitOfPrecipitationDepth
@@ -56,7 +57,11 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
         valid = [s.state for s in states if s and s.state in CONDITIONS]
         return Counter(valid).most_common(1)[0][0] if valid else None
 
-    async def async_forecast_hourly(self):
+    @property
+    def extra_state_attributes(self):
+        return {"next_hour_blend": self._blend()[1]}
+
+    def _blend(self):
         now = dt_util.utcnow().timestamp()
         groups = {}
         for source, rows in self.coordinator.latest_forecasts.items():
@@ -65,10 +70,11 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
                     continue
                 groups.setdefault(row["valid"], {})[source] = row
         result = []
+        diagnostics = {}
         for valid, sources in sorted(groups.items()):
             item = {"datetime": datetime.fromtimestamp(valid, timezone.utc).isoformat()}
             for key, output in (("temperature", "native_temperature"), ("humidity", "humidity"), ("wind_speed", "native_wind_speed"), ("gust_speed", "native_wind_gust_speed"), ("precipitation", "native_precipitation")):
-                values = []
+                values = {}
                 for source, row in sources.items():
                     if key not in row:
                         continue
@@ -76,16 +82,19 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
                     horizon = str(min((1,6,12,24,48), key=lambda h: abs(h-lead)))
                     score = self.coordinator.parameter_scores.get(source, {}).get(key, {}).get(horizon, {})
                     # Until all providers have comparable evidence, use equal weights.
-                    values.append((row[key], score))
+                    values[source] = (row[key], score)
                 if values:
-                    trained = all(s.get("samples", 0) >= 20 for _, s in values)
-                    weights = [1/max(0.5, s["mae"]) if trained else 1 for _, s in values]
-                    item[output] = round(sum(v*w for (v,_),w in zip(values,weights))/sum(weights), 2)
+                    item[output], details = blend_values(values, key)
+                    if not result:
+                        diagnostics[key] = details
             conditions = [r.get("condition") for r in sources.values() if r.get("condition") in CONDITIONS]
             if conditions:
                 item["condition"] = Counter(conditions).most_common(1)[0][0]
             result.append(item)
-        return result
+        return result, diagnostics
+
+    async def async_forecast_hourly(self):
+        return self._blend()[0]
 
     async def async_forecast_daily(self):
         groups = {}
