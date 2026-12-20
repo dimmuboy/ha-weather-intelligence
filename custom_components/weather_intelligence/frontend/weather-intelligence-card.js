@@ -65,7 +65,39 @@ class WeatherIntelligenceCard extends HTMLElement {
         configs.push({type: "custom:bubble-card", card_type: "button", button_type: "state",
           entity, icon: "mdi:chart-line", show_state: true, tap_action: {action: "more-info"}});
       }
+      if (config.show_environment !== false) {
+        for (const [key, name, icon] of [
+          ["air_quality_sources", "Air quality sources", "mdi:air-filter"],
+          ["modeled_uv_sources", "UV model sources", "mdi:sun-wireless"],
+          ["radar_sources", "Radar sources", "mdi:radar"],
+          ["lightning_sources", "Lightning sources", "mdi:weather-lightning"]
+        ]) {
+          const entity = id(key + "_entity", "sensor.weather_intelligence_" + key);
+          if (!this._hass || this._hass.states[entity]) configs.push({
+            type:"custom:bubble-card", card_type:"button", button_type:"state",
+            entity, name, icon, show_state:true, tap_action:{action:"more-info"}
+          });
+        }
+      }
       message.remove();
+      if (config.show_logo !== false) {
+        const header = document.createElement("div");
+        header.style.cssText = "display:flex;align-items:center;gap:12px;padding:8px;font-weight:600";
+        const logo = document.createElement("img");
+        logo.src = "/weather_intelligence/icon.svg";
+        logo.alt = "";
+        logo.width = 44; logo.height = 44;
+        header.append(logo, document.createTextNode(config.name || "Weather Intelligence"));
+        stack.append(header);
+      }
+      const weather = id("weather_entity", "weather.weather_intelligence");
+      if (config.show_forecast !== false && this._hass?.states[weather] && customElements.get("hui-weather-forecast-card")) {
+        const forecast = document.createElement("hui-weather-forecast-card");
+        forecast.setConfig({type:"weather-forecast", entity:weather, forecast_type:"hourly", show_current:true, show_forecast:true});
+        forecast.hass = this._hass;
+        stack.append(forecast);
+        this._cards.push(forecast);
+      }
       for (const childConfig of configs) {
         const card = document.createElement("bubble-card");
         card.setConfig(childConfig);
