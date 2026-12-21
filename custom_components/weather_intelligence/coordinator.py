@@ -10,6 +10,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from .const import DOMAIN, PARAMETERS
+from .radar_client import fetch_radar
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,6 +37,10 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.event_max_ms = 0.0
         self.last_prune = 0
         self.radar_history = {}
+        self.raw_radar = None
+        self.radar_last_attempt = 0
+        self.radar_error = None
+        self.radar_fetch_ms = 0
         self.archive_dirty = False
         self.archive_bytes = 0
         self.last_size_rows = -1
@@ -111,6 +116,10 @@ class WeatherCoordinator(DataUpdateCoordinator):
                         "trend_minutes": round((history[-1][0] - history[0][0]) / 60, 1) if history else 0,
                         "bbox": {k: state.attributes.get(k) for k in
                                  ("bbox_south", "bbox_west", "bbox_north", "bbox_east")}}
+        if self.raw_radar:
+            stamp = dt_util.parse_datetime(self.raw_radar['timestamp'])
+            if stamp and 0 <= now - stamp.timestamp() <= 1800:
+                radar['shmu_zmax'] = {**self.raw_radar, 'fetch_error': self.radar_error}
         lightning = {}
         for entity_id in self.options.get("lightning", []):
             state = self.hass.states.get(entity_id)
@@ -209,6 +218,16 @@ class WeatherCoordinator(DataUpdateCoordinator):
                     self.archive.setdefault("parameter_observations", {}).setdefault(str(previous["bucket"]), {})["precipitation"] = amount
                 self.archive["rain_hour_boundary"] = boundary
                 self.archive_dirty = True
+        if self.options.get('radar') and now - self.radar_last_attempt >= 300:
+            self.radar_last_attempt = now
+            radar_started = perf_counter()
+            try:
+                self.raw_radar = await fetch_radar(self.hass, self.raw_radar)
+                self.radar_error = None
+            except Exception as err:
+                self.radar_error = type(err).__name__
+                _LOGGER.debug('SHMU raw radar fetch failed', exc_info=True)
+            self.radar_fetch_ms = (perf_counter() - radar_started) * 1000
         fetch_started = perf_counter()
         for entity_id in self.options["providers"]:
             if now - self.last_fetch.get(entity_id, 0) >= self.options["forecast_interval"] * 60:
@@ -276,6 +295,8 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 "cycle_max_ms": round(max(self.cycle_samples), 2),
                 "event_max_ms": round(self.event_max_ms, 2),
                 "archive_json_bytes_estimate": self.archive_bytes,
+                "radar_fetch_ms": round(self.radar_fetch_ms, 2),
+                "radar_error": self.radar_error,
                 "fetch_ms": round(fetch_ms, 2), "score_ms": round(score_ms, 2),
                 "event_count": self.event_count, "event_processing_ms": round(self.event_seconds*1000, 2),
                 "forecast_rows": len(self.archive["forecasts"]), "observation_rows": len(self.archive["observations"]),
