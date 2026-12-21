@@ -141,4 +141,6 @@ def decode_zmax(payload, lat=None, lon=None):
             raise ValueError("Specify latitude and longitude together")
         if lat is not None:
             result["local"] = local_echo(data, geo, lat, lon, gain, offset)
+            from .nowcast import sample_grid
+            result["_grid"] = sample_grid(data, geo, lat, lon, gain, offset)
         return result
