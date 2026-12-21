@@ -35,7 +35,7 @@ async def fetch_radar(hass, previous):
                 continue
             name, stamp = frames[-1]
             if previous and previous.get("file") == name:
-                return previous
+                return None
             payload = await _get(session, BASE + day + "/" + name, 5_000_000)
             result = await hass.async_add_executor_job(
                 decode_zmax, payload, hass.config.latitude, hass.config.longitude)
