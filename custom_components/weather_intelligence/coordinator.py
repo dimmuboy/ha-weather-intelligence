@@ -11,6 +11,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from .const import DOMAIN, PARAMETERS
 from .radar_client import fetch_radar
+from .nowcast import analyze
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.last_prune = 0
         self.radar_history = {}
         self.raw_radar = None
+        self.radar_frames = []
         self.radar_last_attempt = 0
         self.radar_error = None
         self.radar_fetch_ms = 0
@@ -222,7 +224,21 @@ class WeatherCoordinator(DataUpdateCoordinator):
             self.radar_last_attempt = now
             radar_started = perf_counter()
             try:
-                self.raw_radar = await fetch_radar(self.hass, self.raw_radar)
+                frame = await fetch_radar(self.hass, self.raw_radar)
+                if frame is not None:
+                    grid = frame.pop('_grid')
+                    stamp = dt_util.parse_datetime(frame['timestamp']).timestamp()
+                    if not self.radar_frames or stamp > self.radar_frames[-1][0]:
+                        self.radar_frames = [(t,g) for t,g in self.radar_frames if t >= stamp-2400][-5:] + [(stamp,grid)]
+                        frame['nowcast'] = await self.hass.async_add_executor_job(analyze, list(self.radar_frames))
+                        self.raw_radar = frame
+                        rows = self.archive.setdefault('radar_samples', {})
+                        rows[str(int(stamp))] = {'radar': frame, 'observed_at': now,
+                            'rain_rate': readings.get('rain_rate'), 'rain_total': readings.get('rain_total'),
+                            'temperature': readings.get('temperature'),
+                            'lightning': self.environmental(now)['lightning']}
+                        self.archive['radar_samples'] = {k:v for k,v in rows.items() if int(k) >= now-self.options['retention_days']*86400}
+                        self.archive_dirty = True
                 self.radar_error = None
             except Exception as err:
                 self.radar_error = type(err).__name__
@@ -297,6 +313,8 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 "archive_json_bytes_estimate": self.archive_bytes,
                 "radar_fetch_ms": round(self.radar_fetch_ms, 2),
                 "radar_error": self.radar_error,
+                "radar_frames": len(self.radar_frames),
+                "radar_archive_samples": len(self.archive.get("radar_samples", {})),
                 "fetch_ms": round(fetch_ms, 2), "score_ms": round(score_ms, 2),
                 "event_count": self.event_count, "event_processing_ms": round(self.event_seconds*1000, 2),
                 "forecast_rows": len(self.archive["forecasts"]), "observation_rows": len(self.archive["observations"]),
