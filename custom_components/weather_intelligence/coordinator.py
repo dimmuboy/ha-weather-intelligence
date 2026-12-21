@@ -193,6 +193,11 @@ class WeatherCoordinator(DataUpdateCoordinator):
         cpu_started = process_time()
         now = dt_util.utcnow().timestamp()
         readings = self.readings(now)
+        minute = str(int(now // 60) * 60)
+        verification = self.archive.setdefault('radar_verification', {})
+        if self.options.get('radar') and minute not in verification:
+            verification[minute] = {k: readings.get(k) for k in ('rain_rate', 'rain_total', 'temperature', 'humidity', 'wind_speed', 'gust_speed')}
+            self.archive_dirty = True
         bucket = str(int(now // 3600) * 3600)
         if readings["temperature"]:
             # One observation close to the start of each hour; do not overwrite.
@@ -286,6 +291,8 @@ class WeatherCoordinator(DataUpdateCoordinator):
             self.archive["forecasts"] = [r for r in self.archive["forecasts"] if r["issued"] >= cutoff]
             self.archive["observations"] = {k:v for k,v in self.archive["observations"].items() if int(k)>=cutoff}
             self.archive["parameter_observations"] = {k:v for k,v in self.archive.get("parameter_observations", {}).items() if int(k)>=cutoff}
+            self.archive["radar_verification"] = {k:v for k,v in self.archive.get("radar_verification", {}).items() if int(k) >= max(cutoff, now-7*86400)}
+            self.archive_dirty = True
             self.last_prune = now
             after = (len(self.archive["forecasts"]), len(self.archive["observations"]), len(self.archive["parameter_observations"]))
             self.archive_dirty |= before != after
@@ -314,6 +321,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 "radar_fetch_ms": round(self.radar_fetch_ms, 2),
                 "radar_error": self.radar_error,
                 "radar_frames": len(self.radar_frames),
+                "radar_verification_samples": len(self.archive.get("radar_verification", {})),
                 "radar_archive_samples": len(self.archive.get("radar_samples", {})),
                 "fetch_ms": round(fetch_ms, 2), "score_ms": round(score_ms, 2),
                 "event_count": self.event_count, "event_processing_ms": round(self.event_seconds*1000, 2),
