@@ -13,7 +13,6 @@ from .const import DOMAIN, PARAMETERS
 from .radar_client import fetch_radar
 from .nowcast import analyze
 from .verification import verify
-from .aladin import fetch_aladin
 from .engine import ensemble_forecasts
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
@@ -28,10 +27,6 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.archive = {"forecasts": [], "observations": {}}
         self.last_fetch = {}
         self.latest_forecasts = {}
-        self.aladin = None
-        self.aladin_error = None
-        self.aladin_task = None
-        self.last_aladin_attempt = 0
         self.ensemble_rows = []
         self.ensemble_diagnostics = {}
         self.scores = {}
@@ -197,27 +192,14 @@ class WeatherCoordinator(DataUpdateCoordinator):
 
     @callback
     def stop_listeners(self):
-        if self.aladin_task and not self.aladin_task.done():
-            self.aladin_task.cancel()
         if self._unsub:
             self._unsub()
             self._unsub = None
-
-    async def _refresh_aladin(self):
-        try:
-            self.aladin = await fetch_aladin(self.hass, self.aladin)
-            self.aladin_error = None
-        except Exception as err:
-            self.aladin_error = type(err).__name__
-            _LOGGER.debug("ALADIN diagnostic fetch failed", exc_info=True)
 
     async def _async_update_data(self):
         started = perf_counter()
         cpu_started = process_time()
         now = dt_util.utcnow().timestamp()
-        if self.options.get("radar") and now-self.last_aladin_attempt >= 3600 and (self.aladin_task is None or self.aladin_task.done()):
-            self.last_aladin_attempt = now
-            self.aladin_task = self.hass.async_create_task(self._refresh_aladin())
         readings = self.readings(now)
         bucket = str(int(now // 3600) * 3600)
         if readings["temperature"]:
