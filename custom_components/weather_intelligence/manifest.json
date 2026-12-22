@@ -1,7 +1,7 @@
 {
   "domain": "weather_intelligence",
   "name": "Weather Intelligence",
-  "version": "0.1.0-alpha.15",
+  "version": "0.1.0-alpha.15.1",
   "documentation": "https://github.com/dimmuboy/ha-weather-intelligence",
   "issue_tracker": "https://github.com/dimmuboy/ha-weather-intelligence/issues",
   "codeowners": [
