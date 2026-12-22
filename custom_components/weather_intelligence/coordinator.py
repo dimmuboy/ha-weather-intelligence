@@ -27,6 +27,8 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.archive = {"forecasts": [], "observations": {}}
         self.last_fetch = {}
         self.latest_forecasts = {}
+        self.ensemble_rows = []
+        self.ensemble_diagnostics = {}
         self.scores = {}
         self.parameter_scores = {}
         self.last_score = 0
