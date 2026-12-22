@@ -101,7 +101,7 @@ def continuous_rain(reading, previous):
         if previous["source"] == source and reported > previous["reported"]:
             total += max(0.0, raw - previous["raw"])
         elif reported <= previous["reported"] and previous["source"] == source:
-            return {**reading, "value": total}, previous
+            return {**reading, "value": total, "raw_value": raw}, previous
     return {**reading, "value": round(total, 4), "raw_value": raw}, {
         "source": source, "raw": raw, "reported": reported, "total": total}
 
