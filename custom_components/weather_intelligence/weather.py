@@ -62,7 +62,8 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
         radar = self.coordinator.raw_radar or {}
         stamp = dt_util.parse_datetime(radar.get("timestamp", ""))
         nowcast = radar.get("nowcast") if stamp and 0 <= (dt_util.utcnow()-stamp).total_seconds() <= 1200 else None
-        return {"next_hour_blend": self._blend()[1],
+        return {"next_hour_blend": self.coordinator.ensemble_diagnostics,
+                "ensemble_scores": {k:v for k,v in self.coordinator.parameter_scores.items() if k.startswith("ensemble_")},
                 "radar_nowcast": {**nowcast, "timestamp": radar["timestamp"]} if nowcast else None}
 
     def _blend(self):
@@ -95,6 +96,18 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
             if conditions:
                 item["condition"] = Counter(conditions).most_common(1)[0][0]
             result.append(item)
+        # Publish exactly the archived corrected snapshot, not a hindsight recomputation.
+        snapshot = {r["valid"]: r for r in self.coordinator.ensemble_rows
+                    if r["source"] == "ensemble_corrected" and r["valid"] > now
+                    and now-r["issued"] <= max(3600, self.coordinator.options["forecast_interval"]*120)}
+        for item in result:
+            row = snapshot.get(datetime.fromisoformat(item["datetime"]).timestamp())
+            if row:
+                for key, field in (("temperature","native_temperature"),("humidity","humidity"),
+                                   ("wind_speed","native_wind_speed"),("gust_speed","native_wind_gust_speed"),
+                                   ("precipitation","native_precipitation")):
+                    if key in row:
+                        item[field] = row[key]
         return result, diagnostics
 
     async def async_forecast_hourly(self):
