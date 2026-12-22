@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from homeassistant.components.recorder import get_instance, history
 from .engine import normalize
+from .hybrid_verification import evaluate
 
 
 def read_history(hass, entity_ids, start, end):
@@ -22,11 +23,13 @@ async def verify(hass, samples, entities, now):
     rows = await get_instance(hass).async_add_executor_job(
         read_history, hass, [entity], start, now)
     events = []
+    observations = []
     previous = None
     valid = 0
     for state in rows.get(entity, []):
         value = normalize(state.state, state.attributes.get("unit_of_measurement"), "mm")
         stamp = state.last_updated.timestamp()
+        observations.append((stamp, value if value is not None and value >= 0 else None))
         if value is None or value < 0:
             previous = None
             continue
@@ -60,6 +63,7 @@ async def verify(hass, samples, entities, now):
         else:
             dry += 1
     return {"status": "ok" if valid else "no_recorded_states",
+            "hybrid": evaluate(samples, sorted(observations), now, start),
             "entity": entity, "recorded_states": valid,
             "counter_increases": len(events), "matched_predictions": len(errors),
             "mean_absolute_timing_error_minutes": round(sum(map(abs,errors))/len(errors),1) if errors else None,
