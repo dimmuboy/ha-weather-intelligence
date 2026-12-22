@@ -48,6 +48,11 @@ def analyze(frames):
     result = {"frames": len(frames), "nearest_echo_km": round(float(distance[echo].min()),1) if echo.any() else None,
               "coverage_fraction": round(float(np.isfinite(latest[distance<=100]).mean()),3),
               "motion": None, "eta_minutes": None}
+    local = distance <= 3
+    result["local_echo"] = bool(np.any(echo & local)) if np.isfinite(latest[local]).all() else None
+    if result["local_echo"]:
+        result["eta_minutes"] = 0
+    result["trajectory_complete"] = False
     vectors = [v for (t,a),(u,b) in zip(frames,frames[1:]) if (v := motion(a,b,(u-t)/60))]
     if len(vectors) < 2:
         return result
@@ -62,10 +67,14 @@ def analyze(frames):
     # Backtrace the home disc into the latest frame, assuming constant motion.
     for minute in range(0,61,5):
         cx, cy = 100-east*minute/60, 100+north*minute/60
+        if not (3 <= cx <= latest.shape[1]-4 and 3 <= cy <= latest.shape[0]-4):
+            break
         disc = (xx-cx)**2+(yy-cy)**2 <= 9
         if not disc.any() or not np.isfinite(latest[disc]).all():
             break
         if np.any(latest[disc]>=15):
             result["eta_minutes"] = minute
             break
+    else:
+        result["trajectory_complete"] = True
     return result
