@@ -64,6 +64,7 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
         nowcast = radar.get("nowcast") if stamp and 0 <= (dt_util.utcnow()-stamp).total_seconds() <= 1200 else None
         return {"next_hour_blend": self.coordinator.ensemble_diagnostics,
                 "ensemble_scores": {k:v for k,v in self.coordinator.parameter_scores.items() if k.startswith("ensemble_")},
+                "hybrid_nowcast": radar.get("hybrid") if nowcast else None,
                 "radar_nowcast": {**nowcast, "timestamp": radar["timestamp"]} if nowcast else None}
 
     def _blend(self):
