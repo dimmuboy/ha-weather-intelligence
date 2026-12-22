@@ -191,3 +191,47 @@ def blend_values(values, parameter):
         "weights": {s: round(w, 4) for s, w in weights.items()},
         "spread": round(max(numbers) - min(numbers), 3),
         "sources": len(numbers), "trained": trained}
+
+
+ENSEMBLE_SOURCES = ("ensemble_equal", "ensemble_weighted", "ensemble_corrected")
+
+def ensemble_forecasts(latest, scores, now, max_age):
+    """Build simultaneous forecasts without using future observations."""
+    groups = {}
+    for source, rows in latest.items():
+        for row in rows:
+            if row["valid"] > now and 0 <= now-row["issued"] <= max_age:
+                groups.setdefault(row["valid"], {})[source] = row
+    output = []
+    diagnostics = {}
+    for valid, sources in sorted(groups.items()):
+        if len(sources) < 2:
+            continue
+        variants = {s: {"source": s, "issued": now, "valid": valid} for s in ENSEMBLE_SOURCES}
+        for key in ("temperature", "humidity", "wind_speed", "gust_speed", "precipitation"):
+            values = {}
+            for source, row in sources.items():
+                if key not in row:
+                    continue
+                lead = (valid-row["issued"])/3600
+                horizon = str(min((1,6,12,24,48), key=lambda h: abs(h-lead)))
+                values[source] = (row[key], scores.get(source, {}).get(key, {}).get(horizon, {}))
+            if len(values) < 2:
+                continue
+            weighted, details = blend_values(values, key)
+            corrected = dict(values)
+            corrections = {}
+            # Start with temperature only; shrink and cap the correction.
+            if key == "temperature" and details["trained"]:
+                for source, (value, score) in values.items():
+                    n = score["samples"]
+                    adjustment = max(-3., min(3., score.get("bias", 0)*n/(n+40)))
+                    corrected[source] = (value-adjustment, score)
+                    corrections[source] = round(-adjustment, 3)
+            variants["ensemble_equal"][key] = round(sum(v for v,_ in values.values())/len(values), 2)
+            variants["ensemble_weighted"][key] = weighted
+            variants["ensemble_corrected"][key] = blend_values(corrected, key)[0]
+            if not output:
+                diagnostics[key] = {**details, "bias_corrections": corrections}
+        output.extend(r for r in variants.values() if len(r)>3)
+    return output, diagnostics
