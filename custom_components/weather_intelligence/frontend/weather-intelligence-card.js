@@ -14,7 +14,24 @@ class WeatherIntelligenceCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     for (const card of this._cards) card.hass = hass;
+    this._updateNowcast();
     if (this._config && !this._cards.length && !this._building) this._build();
+  }
+  _updateNowcast() {
+    if (!this._nowcast) return;
+    const weather = this._config.weather_entity || "weather.weather_intelligence";
+    const n = this._hass?.states[weather]?.attributes?.radar_nowcast;
+    const age = n ? (Date.now()-Date.parse(n.timestamp))/60000 : Infinity;
+    if (!n || !Number.isFinite(age) || age < 0 || age > 20) {
+      this._nowcast.textContent = "Radar: no fresh data";
+      return;
+    }
+    const eta = n.eta_minutes;
+    const remaining = eta == null ? null : Math.max(0, Math.round(eta-age));
+    this._nowcast.textContent = "Radar · " +
+      (remaining == null ? "No reliable arrival estimate" : remaining === 0 ? "Echo expected now / estimate elapsed" : "Echo expected in ~" + remaining + " min") +
+      (n.nearest_echo_km == null ? "" : " · nearest echo " + n.nearest_echo_km + " km") +
+      " · frame " + Math.round(age) + " min old";
   }
   getCardSize() { return Math.max(1, this._cards.length); }
   async _build() {
@@ -97,6 +114,13 @@ class WeatherIntelligenceCard extends HTMLElement {
         forecast.hass = this._hass;
         stack.append(forecast);
         this._cards.push(forecast);
+      }
+      this._nowcast = null;
+      if (config.show_nowcast !== false) {
+        this._nowcast = document.createElement("ha-card");
+        this._nowcast.className = "message";
+        stack.append(this._nowcast);
+        this._updateNowcast();
       }
       for (const childConfig of configs) {
         const card = document.createElement("bubble-card");
