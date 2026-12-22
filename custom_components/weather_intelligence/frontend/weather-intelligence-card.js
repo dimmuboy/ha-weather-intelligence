@@ -29,8 +29,8 @@ class WeatherIntelligenceCard extends HTMLElement {
     const eta = n.eta_minutes;
     const remaining = eta == null ? null : Math.max(0, Math.round(eta-age));
     this._nowcast.textContent = "Radar · " +
-      (remaining == null ? "No reliable arrival estimate" : remaining === 0 ? "Echo expected now / estimate elapsed" : "Echo expected in ~" + remaining + " min") +
-      (n.nearest_echo_km == null ? "" : " · nearest echo " + n.nearest_echo_km + " km") +
+      (remaining == null ? "No reliable arrival estimate" : remaining === 0 ? "Precipitation expected now / estimate elapsed" : "Precipitation expected in ~" + remaining + " min") +
+      (n.nearest_echo_km == null ? "" : " · nearest precipitation " + n.nearest_echo_km + " km") +
       " · frame " + Math.round(age) + " min old";
   }
   getCardSize() { return Math.max(1, this._cards.length); }
