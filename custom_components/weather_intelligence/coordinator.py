@@ -12,6 +12,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN, PARAMETERS
 from .radar_client import fetch_radar
 from .nowcast import analyze
+from .hybrid import hybrid_nowcast
 from .verification import verify
 from .engine import ensemble_forecasts
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
@@ -241,7 +242,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
                         frame['nowcast'] = await self.hass.async_add_executor_job(analyze, list(self.radar_frames))
                         self.raw_radar = frame
                         rows = self.archive.setdefault('radar_samples', {})
-                        rows[str(int(stamp))] = {'radar': frame, 'observed_at': now,
+                        rows[str(int(stamp))] = {'radar': dict(frame), 'observed_at': now,
                             'rain_rate': readings.get('rain_rate'), 'rain_total': readings.get('rain_total'),
                             'temperature': readings.get('temperature'),
                             'lightning': self.environmental(now)['lightning']}
@@ -305,6 +306,17 @@ class WeatherCoordinator(DataUpdateCoordinator):
             self.ensemble_diagnostics = diagnostics
             self.archive["forecasts"].extend(rows)
             self.archive_dirty |= bool(rows)
+        if self.raw_radar:
+            stamp = dt_util.parse_datetime(self.raw_radar["timestamp"]).timestamp()
+            issued = dt_util.utcnow().timestamp()
+            hybrid = hybrid_nowcast(self.raw_radar["nowcast"], stamp, issued,
+                self.readings(issued).get("rain_rate"), self.ensemble_rows,
+                max(3600, self.options["forecast_interval"]*120))
+            self.raw_radar["hybrid"] = hybrid
+            sample = self.archive.get("radar_samples", {}).get(str(int(stamp)))
+            if sample is not None and hybrid is not None and "hybrid_prediction" not in sample:
+                sample["hybrid_prediction"] = dict(hybrid)
+                self.archive_dirty = True
         if now - self.last_prune >= 3600:
             before = (len(self.archive["forecasts"]), len(self.archive["observations"]), len(self.archive.get("parameter_observations", {})))
             cutoff = now - self.options["retention_days"] * 86400
