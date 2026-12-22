@@ -12,6 +12,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN, PARAMETERS
 from .radar_client import fetch_radar
 from .nowcast import analyze
+from .verification import verify
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
 _LOGGER = logging.getLogger(__name__)
@@ -40,6 +41,8 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.radar_history = {}
         self.raw_radar = None
         self.radar_frames = []
+        self.verification = {}
+        self.last_verification = 0
         self.radar_last_attempt = 0
         self.radar_error = None
         self.radar_fetch_ms = 0
@@ -122,6 +125,8 @@ class WeatherCoordinator(DataUpdateCoordinator):
             stamp = dt_util.parse_datetime(self.raw_radar['timestamp'])
             if stamp and 0 <= now - stamp.timestamp() <= 1800:
                 radar['shmu_zmax'] = {**self.raw_radar, 'fetch_error': self.radar_error}
+        if 'shmu_zmax' in radar:
+            radar['shmu_zmax']['verification'] = self.verification
         lightning = {}
         for entity_id in self.options.get("lightning", []):
             state = self.hass.states.get(entity_id)
@@ -244,6 +249,13 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 self.radar_error = type(err).__name__
                 _LOGGER.debug('SHMU raw radar fetch failed', exc_info=True)
             self.radar_fetch_ms = (perf_counter() - radar_started) * 1000
+        if self.options.get('radar') and now-self.last_verification >= 900:
+            self.last_verification = now
+            try:
+                self.verification = await verify(self.hass, self.archive.get('radar_samples', {}), self.options.get('rain_total', []), now)
+            except Exception as err:
+                self.verification = {'status': 'error', 'error': type(err).__name__}
+                _LOGGER.debug('Radar verification failed', exc_info=True)
         fetch_started = perf_counter()
         for entity_id in self.options["providers"]:
             if now - self.last_fetch.get(entity_id, 0) >= self.options["forecast_interval"] * 60:
