@@ -1,0 +1,42 @@
+"""Experimental evidence fusion; not calibrated rain probabilities."""
+import math
+
+
+def hybrid_nowcast(radar, stamp, now, rain, models, max_model_age):
+    age = (now-stamp)/60
+    if not 0 <= age <= 20:
+        return None
+    rain = rain or {}
+    rate = rain.get("value")
+    measured = (rate is not None and rain.get("freshness") == "direct"
+                and not rain.get("quality") and 0 <= now-rain.get("reported", 0) <= 300)
+    # Model amount is context only: providers may label different hourly windows.
+    rows = sorted((r for r in models if r["source"] == "ensemble_corrected"
+                   and now < r["valid"] <= now+3600
+                   and 0 <= now-r["issued"] <= max_model_age
+                   and "precipitation" in r), key=lambda r:r["valid"])
+    model = rows[0] if rows else None
+    amount = model["precipitation"] if model else None
+    eta = radar.get("eta_minutes")
+    remaining = max(0, math.ceil(eta-age)) if eta is not None else None
+    if measured and rate > 0:
+        status = "measured_rain"
+    elif radar.get("local_echo"):
+        status = "local_echo_unconfirmed"
+    elif remaining is not None and eta > age:
+        status = "approaching_echo"
+    elif remaining is not None:
+        status = "arrival_estimate_elapsed"
+    elif radar.get("trajectory_complete"):
+        status = "model_rain_possible" if amount is not None and amount >= .1 else "no_echo_on_trajectory"
+    elif amount is not None and amount >= .1:
+        status = "model_rain_possible"
+    else:
+        status = "uncertain"
+    return {"status": status, "issued": now, "radar_age_minutes": round(age,1),
+            "eta_minutes": remaining if status == "approaching_echo" else None,
+            "rain_rate_mm_h": rate if measured else None,
+            "model_precipitation_mm": amount,
+            "model_valid": model["valid"] if model else None,
+            "radar_local_echo": radar.get("local_echo"),
+            "radar_trajectory_complete": radar.get("trajectory_complete", False)}
