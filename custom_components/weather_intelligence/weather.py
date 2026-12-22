@@ -59,7 +59,11 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
 
     @property
     def extra_state_attributes(self):
-        return {"next_hour_blend": self._blend()[1]}
+        radar = self.coordinator.raw_radar or {}
+        stamp = dt_util.parse_datetime(radar.get("timestamp", ""))
+        nowcast = radar.get("nowcast") if stamp and 0 <= (dt_util.utcnow()-stamp).total_seconds() <= 1200 else None
+        return {"next_hour_blend": self._blend()[1],
+                "radar_nowcast": {**nowcast, "timestamp": radar["timestamp"]} if nowcast else None}
 
     def _blend(self):
         now = dt_util.utcnow().timestamp()
