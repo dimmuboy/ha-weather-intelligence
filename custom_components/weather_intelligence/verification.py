@@ -35,16 +35,34 @@ async def verify(hass, samples, entities, now):
             events.append(stamp)
         previous = value
     errors = []
+    hits = misses = false_alarms = dry = unknown = 0
+    eligible = 0
+    first_stamp = min((s.last_updated.timestamp() for s in rows.get(entity, [])), default=now)
     for key, row in samples.items():
         stamp = int(key)
         eta = row.get("radar", {}).get("nowcast", {}).get("eta_minutes")
-        if eta is None or stamp < start or stamp+3600 > now:
+        issued = max(stamp, row.get("observed_at", stamp))
+        if issued < max(start, first_stamp) or stamp+3600 > now:
             continue
-        observed = next((t for t in events if stamp <= t <= stamp+3600), None)
-        if observed is not None:
+        radar = row.get("radar", {}).get("nowcast", {})
+        if not radar.get("motion") or radar.get("coverage_fraction", 0) < .8:
+            unknown += 1
+            continue
+        eligible += 1
+        observed = next((t for t in events if issued <= t <= stamp+3600), None)
+        if eta is not None and observed is not None:
+            hits += 1
             errors.append(round((observed-stamp)/60-eta, 1))
+        elif eta is not None:
+            false_alarms += 1
+        elif observed is not None:
+            misses += 1
+        else:
+            dry += 1
     return {"status": "ok" if valid else "no_recorded_states",
             "entity": entity, "recorded_states": valid,
             "counter_increases": len(events), "matched_predictions": len(errors),
             "mean_absolute_timing_error_minutes": round(sum(map(abs,errors))/len(errors),1) if errors else None,
-            "method": "first recorded counter increase within 60 minutes; matched only"}
+            "eligible_windows": eligible, "hits": hits, "possible_false_alarms": false_alarms,
+            "possible_misses": misses, "no_event_windows": dry, "unknown_windows": unknown,
+            "method": "overlapping frame windows; counter increases after issue; provisional negatives"}
