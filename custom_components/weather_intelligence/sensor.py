@@ -7,7 +7,7 @@ from .const import PARAMETERS
 async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
     entities = ([Reading(c, entry.entry_id, key) for key in PARAMETERS if c.options.get(key)]
-                       + [Accuracy(c, entry.entry_id, source) for source in [*c.options["providers"], "ensemble_equal", "ensemble_weighted", "ensemble_corrected"]] + [Performance(c, entry.entry_id)] + [Environmental(c, entry.entry_id, key) for key in ('radar', 'lightning', 'air_quality', 'modeled_uv') if c.options.get(key)])
+                       + [Accuracy(c, entry.entry_id, source) for source in [*c.options["providers"], "ensemble_equal", "ensemble_weighted", "ensemble_corrected"]] + [Performance(c, entry.entry_id)] + ([AladinDiagnostic(c, entry.entry_id)] if c.options.get('radar') else []) + [Environmental(c, entry.entry_id, key) for key in ('radar', 'lightning', 'air_quality', 'modeled_uv') if c.options.get(key)])
     logging.getLogger(__name__).debug("Sensor setup: %s entities; diagnostics: %s", len(entities), [e.name for e in entities if isinstance(e, (Performance, Environmental))])
     async_add_entities(entities)
 
@@ -95,3 +95,27 @@ class Environmental(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         return {"sources": self.coordinator.data.get("environmental", {}).get(self.key, {})}
+
+
+class AladinDiagnostic(CoordinatorEntity, SensorEntity):
+    _attr_name = "Weather Intelligence ALADIN"
+    _attr_icon = "mdi:weather-cloudy-clock"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry_id):
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry_id}_aladin"
+
+    @property
+    def native_value(self):
+        return "ready" if self.coordinator.aladin and not self.coordinator.aladin_error else ("error" if self.coordinator.aladin_error else "waiting")
+
+    @property
+    def extra_state_attributes(self):
+        from homeassistant.util import dt as dt_util
+        data = self.coordinator.aladin or {}
+        steps = [r for r in data.get("steps", []) if (dt_util.parse_datetime(r["time"]) or dt_util.utcnow()) > dt_util.utcnow()]
+        return {"run": data.get("run"), "fetched": data.get("fetched"),
+                "future_hours": len(steps), "next_hour": steps[0] if steps else None,
+                "forecast": steps, "error": self.coordinator.aladin_error,
+                "ensemble_enabled": False, "precipitation_window": "hour ending at valid time"}
