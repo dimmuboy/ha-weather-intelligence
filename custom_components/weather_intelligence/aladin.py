@@ -40,3 +40,49 @@ async def discover(session, now=None, horizon=48):
             if all(hour in files for hour in needed):
                 return issued, {hour: files[hour] for hour in needed}
     return None
+
+
+async def fetch_aladin(hass, previous=None):
+    """Fetch a complete future run only when its identity changes."""
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+    from .aladin_decoder.forecast import parse_forecast
+    from dataclasses import asdict
+    import asyncio
+    import math
+    session = async_get_clientsession(hass)
+    async with asyncio.timeout(150):
+        found = await discover(session)
+        if found is None:
+            raise ValueError("No complete ALADIN run")
+        run, files = found
+        if previous and previous.get("run") == run.isoformat():
+            return previous
+        pairs = []
+        # Sequential requests avoid bursts against the public service.
+        for hour, url in files.items():
+            async with session.get(url, timeout=20) as response:
+                response.raise_for_status()
+                payload = await response.content.read(2_000_001)
+                # read(n) may return a partial chunk; consume the remainder bounded.
+                chunks = [payload]
+                size = len(payload)
+                async for chunk in response.content.iter_chunked(65536):
+                    size += len(chunk)
+                    if size > 2_000_000:
+                        raise ValueError("Oversized GRIB file")
+                    chunks.append(chunk)
+                if size > 2_000_000:
+                    raise ValueError("Oversized GRIB file")
+                pairs.append((hour, b"".join(chunks)))
+        steps = await hass.async_add_executor_job(parse_forecast, pairs, hass.config.latitude, hass.config.longitude)
+        rows = []
+        for step, (hour, _) in zip(steps, pairs, strict=True):
+            if step.run != run or step.time != run + timedelta(hours=hour):
+                raise ValueError("ALADIN run mismatch")
+            row = asdict(step)
+            row["time"] = step.time.isoformat()
+            row["run"] = step.run.isoformat()
+            if any(isinstance(v, float) and not math.isfinite(v) for v in row.values()):
+                raise ValueError("Nonfinite ALADIN field")
+            rows.append(row)
+        return {"run": run.isoformat(), "fetched": datetime.now(timezone.utc).isoformat(), "steps": rows}
