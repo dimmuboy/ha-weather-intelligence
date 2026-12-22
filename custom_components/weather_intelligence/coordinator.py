@@ -13,6 +13,7 @@ from .const import DOMAIN, PARAMETERS
 from .radar_client import fetch_radar
 from .nowcast import analyze
 from .verification import verify
+from .engine import ensemble_forecasts
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
 _LOGGER = logging.getLogger(__name__)
@@ -256,6 +257,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
             except Exception as err:
                 self.verification = {'status': 'error', 'error': type(err).__name__}
                 _LOGGER.debug('Radar verification failed', exc_info=True)
+        previous_fetch = dict(self.last_fetch)
         fetch_started = perf_counter()
         for entity_id in self.options["providers"]:
             if now - self.last_fetch.get(entity_id, 0) >= self.options["forecast_interval"] * 60:
@@ -292,6 +294,15 @@ class WeatherCoordinator(DataUpdateCoordinator):
                     self.provider_status[entity_id] = {**self.provider_status.get(entity_id, {}), "error": "forecast_unavailable"}
                     _LOGGER.warning("Unable to retrieve forecast for %s", entity_id, exc_info=True)
         fetch_ms = (perf_counter() - fetch_started) * 1000
+        if previous_fetch != self.last_fetch:
+            issued = dt_util.utcnow().timestamp()
+            rows, diagnostics = await self.hass.async_add_executor_job(
+                ensemble_forecasts, dict(self.latest_forecasts), dict(self.parameter_scores),
+                issued, max(3600, self.options["forecast_interval"]*120))
+            self.ensemble_rows = rows
+            self.ensemble_diagnostics = diagnostics
+            self.archive["forecasts"].extend(rows)
+            self.archive_dirty |= bool(rows)
         if now - self.last_prune >= 3600:
             before = (len(self.archive["forecasts"]), len(self.archive["observations"]), len(self.archive.get("parameter_observations", {})))
             cutoff = now - self.options["retention_days"] * 86400
