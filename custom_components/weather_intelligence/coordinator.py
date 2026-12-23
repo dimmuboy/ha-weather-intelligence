@@ -319,8 +319,9 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 counter = self.readings(issued).get("rain_total") or {}
                 sample["counter_checkpoint"] = {"time": issued, "source": counter.get("entity_id"),
                     "raw": counter.get("raw_value"), "reported": counter.get("reported"),
-                    "usable": bool(counter.get("freshness") == "direct" and not counter.get("quality")
-                                   and 0 <= issued-counter.get("reported", 0) <= 300)}
+                    "usable": bool(counter.get("freshness") in ("direct", "device_activity") and not counter.get("quality")
+                                   and counter.get("raw_value") is not None
+                                   and 0 <= issued-(counter.get("device_reported") or counter.get("reported", 0)) <= 300)}
                 self.archive_dirty = True
         if now - self.last_prune >= 3600:
             before = (len(self.archive["forecasts"]), len(self.archive["observations"]), len(self.archive.get("parameter_observations", {})))
