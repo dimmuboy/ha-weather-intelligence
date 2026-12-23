@@ -18,3 +18,11 @@ def test_missing_checkpoint():
     rows = samples()
     del rows["1600"]
     assert hv.evaluate(rows, [], 4600, 1000)["eligible_windows"] == 0
+
+
+def test_rejection_reason():
+    rows = samples()
+    del rows["1600"]
+    result = hv.evaluate(rows, [], 4600, 1000)
+    assert result["rejection_reasons"] == {"checkpoint_gap": 1}
+    assert result["rejected_windows"][0]["max_gap_seconds"] == 600
