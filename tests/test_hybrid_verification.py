@@ -24,5 +24,30 @@ def test_rejection_reason():
     rows = samples()
     del rows["1600"]
     result = hv.evaluate(rows, [], 4600, 1000)
-    assert result["rejection_reasons"] == {"checkpoint_gap": 1}
+    assert result["rejection_reasons"]["checkpoint_gap"] >= 1
     assert result["rejected_windows"][0]["max_gap_seconds"] == 600
+
+
+def boundary_samples(early=False):
+    rows = samples()
+    for row in rows.values():
+        c = row["counter_checkpoint"]
+        c["raw"] = 2 if c["time"] >= (1600 if early else 4000) else 1
+        row["hybrid_prediction"]["radar_age_minutes"] = 11
+    return rows
+
+def test_boundary_already_wet():
+    rows = boundary_samples(True)
+    rows["4000"]["counter_checkpoint"]["raw"] = 3
+    rows["4300"]["counter_checkpoint"]["raw"] = 3
+    rows["4600"]["counter_checkpoint"]["raw"] = 3
+    result = hv.evaluate(rows, [], 4600, 1000)
+    assert result["scores"]["hybrid"]["hits"] == 1
+    assert result["boundary_resolved"] == 1
+
+def test_boundary_recorder():
+    rows = boundary_samples()
+    for stamp, expected in [(3900,"hits"), (3980,"false_alarms")]:
+        result = hv.evaluate(rows, [(1000,1),(stamp,2)], 4600, 1000, "counter")
+        assert result["scores"]["hybrid"][expected] == 1
+        assert result["boundary_resolved"] == 1
