@@ -62,8 +62,9 @@ async def verify(hass, samples, entities, now):
             misses += 1
         else:
             dry += 1
+    hybrid = await hass.async_add_executor_job(evaluate, dict(samples), sorted(observations), now, start, entity)
     return {"status": "ok" if valid else "no_recorded_states",
-            "hybrid": evaluate(samples, sorted(observations), now, start),
+            "hybrid": hybrid,
             "entity": entity, "recorded_states": valid,
             "counter_increases": len(events), "matched_predictions": len(errors),
             "mean_absolute_timing_error_minutes": round(sum(map(abs,errors))/len(errors),1) if errors else None,
