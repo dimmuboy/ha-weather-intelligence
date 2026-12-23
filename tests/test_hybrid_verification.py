@@ -1,0 +1,20 @@
+import importlib.util
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("hv", Path(__file__).parents[1]/"custom_components/weather_intelligence/hybrid_verification.py")
+hv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hv)
+
+def samples():
+    return {str(t): {"counter_checkpoint":{"time":t,"source":"counter","raw":1 if t<1600 else 2,"usable":True},
+                     "hybrid_prediction":{"issued":t,"radar_age_minutes":10,"status":"model_rain_possible","model_precipitation_mm":.2}}
+            for t in range(1000,4601,300)}
+
+def test_checkpoints():
+    result = hv.evaluate(samples(), [], 4600, 1000)
+    assert result["eligible_windows"] == 1
+    assert result["scores"]["hybrid"]["hits"] == 1
+
+def test_missing_checkpoint():
+    rows = samples()
+    del rows["1600"]
+    assert hv.evaluate(rows, [], 4600, 1000)["eligible_windows"] == 0
