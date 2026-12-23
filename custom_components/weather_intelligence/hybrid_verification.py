@@ -1,9 +1,11 @@
-"""Provisional comparison of counter increases, not independent storm events."""
+"""Checkpoint-based provisional verification of nonoverlapping windows."""
 
-def evaluate(samples, observations, now, start):
-    scores = {k: dict(hits=0, false_alarms=0, misses=0, correct_negatives=0)
+def evaluate(samples, observations, now, start, entity=None):
+    scores = {k: dict(hits=0, false_alarms=0, misses=None, correct_negatives=None)
               for k in ("radar", "model", "hybrid")}
-    unknown = 0
+    checkpoints = sorted((r["counter_checkpoint"] for r in samples.values()
+                          if r.get("counter_checkpoint")), key=lambda c:c["time"])
+    unknown = eligible = 0
     last_end = start
     errors = []
     for row in sorted(samples.values(), key=lambda r:r.get("hybrid_prediction", {}).get("issued", 0)):
@@ -11,47 +13,66 @@ def evaluate(samples, observations, now, start):
         if not h:
             continue
         issued = h["issued"]
-        end = issued+3600
-        if issued < last_end or end > now:
+        # Shared maximum horizon: radar frame + 60 minutes.
+        end = issued + (60-h["radar_age_minutes"])*60
+        if issued < last_end or end+420 > now:
             continue
         last_end = end
-        # Require valid observations bracketing the window within five minutes.
-        before = [o for o in observations if issued-300 <= o[0] <= issued]
-        after = [o for o in observations if end <= o[0] <= end+300]
-        if not before or not after:
+        segment = [c for c in checkpoints if issued <= c["time"] <= end+420]
+        if not segment or segment[0]["time"] != issued:
             unknown += 1
             continue
-        segment = [o for o in observations if before[-1][0] <= o[0] <= after[0][0]]
-        if any(v is None for _,v in segment) or any(b[1]<a[1] for a,b in zip(segment,segment[1:])):
+        stop = next((i for i,c in enumerate(segment) if c["time"] >= end), None)
+        if stop is None:
             unknown += 1
             continue
-        increases = [b[0] for a,b in zip(segment,segment[1:]) if b[1]>a[1]]
-        # Boundary-straddling increments cannot be assigned reliably.
-        if any(b[1]>a[1] and (a[0]<issued or b[0]>end) for a,b in zip(segment,segment[1:])):
+        segment = segment[:stop+1]
+        source = segment[0]["source"]
+        if not source or any(not c["usable"] or c["source"] != source or c["raw"] is None for c in segment):
             unknown += 1
             continue
-        observed = bool(increases)
+        if any(b["time"]-a["time"]>420 or b["raw"]<a["raw"] for a,b in zip(segment,segment[1:])):
+            unknown += 1
+            continue
+        # A counter increase at the final checkpoint may straddle the end.
+        # Use Recorder timestamps to resolve that boundary only for the same source.
+        if segment[-1]["raw"] > segment[-2]["raw"] and segment[-1]["time"] > end:
+            unknown += 1
+            continue
+        if entity == source and any(v is None for t,v in observations if issued <= t <= end):
+            unknown += 1
+            continue
+        observed = segment[-1]["raw"] > segment[0]["raw"]
+        eligible += 1
         radar = row.get("radar", {}).get("nowcast", {})
         eta = radar.get("eta_minutes")
         age = h["radar_age_minutes"]
-        # Radar only covers 60 minutes from frame time, not issue time.
-        # A negative is not comparable across the full future hour.
         rp = True if eta is not None and eta>age else None
+        # Model interval semantics remain unverified; score as context signal only.
         mp = True if h.get("model_precipitation_mm") is not None and h["model_precipitation_mm"]>=.1 else None
         hp = True if h["status"] in ("approaching_echo","model_rain_possible") else None
-        # Keep individual coverage visible; do not score abstentions as dry.
         for key,p in (("radar",rp),("model",mp),("hybrid",hp)):
             if p is not None:
                 scores[key]["hits" if observed else "false_alarms"] += 1
-        if h["status"]=="approaching_echo" and increases and h.get("eta_minutes") is not None:
-            errors.append(abs((increases[0]-issued)/60-h["eta_minutes"]))
+        # ETA is only scored after a preceding 30-minute unchanged counter,
+        # with recent checkpoints and a recorded increase on the same transport.
+        prior = [c for c in checkpoints if issued-2100 <= c["time"] <= issued]
+        if (hp and h["status"]=="approaching_echo" and observed and entity==source
+                and h.get("eta_minutes") is not None and prior
+                and prior[0]["time"] <= issued-1800
+                and all(c["usable"] and c["source"]==source and c["raw"]==segment[0]["raw"] for c in prior)
+                and all(b["time"]-a["time"]<=420 for a,b in zip(prior,prior[1:]))):
+            prev = None
+            for t,v in observations:
+                if v is not None and prev is not None and v>prev and issued<t<=end:
+                    errors.append(abs((t-issued)/60-h["eta_minutes"]))
+                    break
+                prev = v
     for s in scores.values():
         n=s["hits"]+s["false_alarms"]
         s["positive_predictions"]=n
         s["precision"]=round(s["hits"]/n,3) if n else None
-        s["misses"]=None
-        s["correct_negatives"]=None
-    return {"scores":scores,"unknown_observation_windows":unknown,
+    return {"scores":scores,"eligible_windows":eligible,"unknown_observation_windows":unknown,
             "eta_mae_minutes":round(sum(errors)/len(errors),1) if errors else None,
             "eta_samples":len(errors),
-            "method":"nonoverlapping 60min windows; positive predictions only; counter increments; provisional, unequal coverage"}
+            "method":"nonoverlapping radar-valid windows; device activity checkpoints; provisional positive signals only"}
