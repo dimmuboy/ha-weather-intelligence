@@ -35,11 +35,12 @@ def evaluate(samples, observations, now, start, entity=None):
             unknown += 1
             continue
         # A counter increase at the final checkpoint may straddle the end.
-        # Use Recorder timestamps to resolve that boundary only for the same source.
+        # Conservatively abstain rather than assign that increment.
         if segment[-1]["raw"] > segment[-2]["raw"] and segment[-1]["time"] > end:
             unknown += 1
             continue
-        if entity == source and any(v is None for t,v in observations if issued <= t <= end):
+        if entity == source and (any(v is None for t,v in observations if issued <= t <= end)
+                or any(b[1] is not None and a[1] is not None and b[1]<a[1] for a,b in zip(observations,observations[1:]) if issued <= b[0] <= end)):
             unknown += 1
             continue
         observed = segment[-1]["raw"] > segment[0]["raw"]
