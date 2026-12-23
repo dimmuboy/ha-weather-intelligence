@@ -316,6 +316,11 @@ class WeatherCoordinator(DataUpdateCoordinator):
             sample = self.archive.get("radar_samples", {}).get(str(int(stamp)))
             if sample is not None and hybrid is not None and "hybrid_prediction" not in sample:
                 sample["hybrid_prediction"] = dict(hybrid)
+                counter = self.readings(issued).get("rain_total") or {}
+                sample["counter_checkpoint"] = {"time": issued, "source": counter.get("entity_id"),
+                    "raw": counter.get("raw_value"), "reported": counter.get("reported"),
+                    "usable": bool(counter.get("freshness") == "direct" and not counter.get("quality")
+                                   and 0 <= issued-counter.get("reported", 0) <= 300)}
                 self.archive_dirty = True
         if now - self.last_prune >= 3600:
             before = (len(self.archive["forecasts"]), len(self.archive["observations"]), len(self.archive.get("parameter_observations", {})))
