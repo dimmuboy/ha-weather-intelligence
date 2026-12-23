@@ -6,6 +6,15 @@ def evaluate(samples, observations, now, start, entity=None):
     checkpoints = sorted((r["counter_checkpoint"] for r in samples.values()
                           if r.get("counter_checkpoint")), key=lambda c:c["time"])
     unknown = eligible = 0
+    reasons = {}
+    rejected = []
+    def reject(reason, issued, segment):
+        reasons[reason] = reasons.get(reason, 0) + 1
+        rejected.append({"issued": issued, "reason": reason,
+                         "checkpoints": len(segment),
+                         "sources": sorted({str(c.get("source")) for c in segment}),
+                         "unusable": sum(not c.get("usable") for c in segment),
+                         "max_gap_seconds": round(max((b["time"]-a["time"] for a,b in zip(segment,segment[1:])), default=0),1)})
     last_end = start
     errors = []
     for row in sorted(samples.values(), key=lambda r:r.get("hybrid_prediction", {}).get("issued", 0)):
@@ -20,27 +29,33 @@ def evaluate(samples, observations, now, start, entity=None):
         last_end = end
         segment = [c for c in checkpoints if issued <= c["time"] <= end+420]
         if not segment or segment[0]["time"] != issued:
+            reject("missing_start_checkpoint", issued, segment)
             unknown += 1
             continue
         stop = next((i for i,c in enumerate(segment) if c["time"] >= end), None)
         if stop is None:
+            reject("missing_end_checkpoint", issued, segment)
             unknown += 1
             continue
         segment = segment[:stop+1]
         source = segment[0]["source"]
         if not source or any(not c["usable"] or c["source"] != source or c["raw"] is None for c in segment):
+            reject("missing_counter" if not source or any(c["raw"] is None for c in segment) else "source_changed" if any(c["source"] != source for c in segment) else "unusable_counter", issued, segment)
             unknown += 1
             continue
         if any(b["time"]-a["time"]>420 or b["raw"]<a["raw"] for a,b in zip(segment,segment[1:])):
+            reject("checkpoint_gap" if any(b["time"]-a["time"]>420 for a,b in zip(segment,segment[1:])) else "counter_reset", issued, segment)
             unknown += 1
             continue
         # A counter increase at the final checkpoint may straddle the end.
         # Conservatively abstain rather than assign that increment.
         if segment[-1]["raw"] > segment[-2]["raw"] and segment[-1]["time"] > end:
+            reject("boundary_increment", issued, segment)
             unknown += 1
             continue
         if entity == source and (any(v is None for t,v in observations if issued <= t <= end)
                 or any(b[1] is not None and a[1] is not None and b[1]<a[1] for a,b in zip(observations,observations[1:]) if issued <= b[0] <= end)):
+            reject("recorder_invalid_or_reset", issued, segment)
             unknown += 1
             continue
         observed = segment[-1]["raw"] > segment[0]["raw"]
@@ -74,6 +89,9 @@ def evaluate(samples, observations, now, start, entity=None):
         s["positive_predictions"]=n
         s["precision"]=round(s["hits"]/n,3) if n else None
     return {"scores":scores,"eligible_windows":eligible,"unknown_observation_windows":unknown,
+            "rejection_reasons": reasons, "rejected_windows": rejected[-12:],
+            "checkpoint_count": sum(start <= c["time"] <= now for c in checkpoints),
+            "usable_checkpoint_count": sum(start <= c["time"] <= now and bool(c.get("usable")) for c in checkpoints),
             "eta_mae_minutes":round(sum(errors)/len(errors),1) if errors else None,
             "eta_samples":len(errors),
             "method":"nonoverlapping radar-valid windows; device activity checkpoints; provisional positive signals only"}
