@@ -10,6 +10,9 @@ def hybrid_nowcast(radar, stamp, now, rain, models, max_model_age):
     rate = rain.get("value")
     measured = (rate is not None and rain.get("freshness") == "direct"
                 and not rain.get("quality") and 0 <= now-rain.get("reported", 0) <= 300)
+    dry_supported = (rate == 0 and not rain.get("quality")
+                     and rain.get("freshness") in ("direct", "device_activity")
+                     and 0 <= now-(rain.get("device_reported") or rain.get("reported", 0)) <= 300)
     # Model amount is context only: providers may label different hourly windows.
     rows = sorted((r for r in models if r["source"] == "ensemble_corrected"
                    and now < r["valid"] <= now+3600
@@ -35,7 +38,8 @@ def hybrid_nowcast(radar, stamp, now, rain, models, max_model_age):
         status = "uncertain"
     return {"status": status, "issued": now, "radar_age_minutes": round(age,1),
             "eta_minutes": remaining if status == "approaching_echo" else None,
-            "rain_rate_mm_h": rate if measured else None,
+            "rain_rate_mm_h": rate if measured or dry_supported else None,
+            "rain_rate_evidence": "direct" if measured else "device_activity_zero" if dry_supported else "unknown",
             "model_precipitation_mm": amount,
             "model_valid": model["valid"] if model else None,
             "radar_local_echo": radar.get("local_echo"),
