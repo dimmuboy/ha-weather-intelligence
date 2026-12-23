@@ -17,6 +17,8 @@ def evaluate(samples, observations, now, start, entity=None):
                          "max_gap_seconds": round(max((b["time"]-a["time"] for a,b in zip(segment,segment[1:])), default=0),1)})
     last_end = start
     errors = []
+    boundary_resolved = 0
+    skipped_legacy = 0
     for row in sorted(samples.values(), key=lambda r:r.get("hybrid_prediction", {}).get("issued", 0)):
         h = row.get("hybrid_prediction")
         if not h:
@@ -26,7 +28,9 @@ def evaluate(samples, observations, now, start, entity=None):
         end = issued + (60-h["radar_age_minutes"])*60
         if issued < last_end or end+420 > now:
             continue
-        last_end = end
+        if not row.get("counter_checkpoint"):
+            skipped_legacy += 1
+            continue
         segment = [c for c in checkpoints if issued <= c["time"] <= end+420]
         if not segment or segment[0]["time"] != issued:
             reject("missing_start_checkpoint", issued, segment)
@@ -47,18 +51,31 @@ def evaluate(samples, observations, now, start, entity=None):
             reject("checkpoint_gap" if any(b["time"]-a["time"]>420 for a,b in zip(segment,segment[1:])) else "counter_reset", issued, segment)
             unknown += 1
             continue
-        # A counter increase at the final checkpoint may straddle the end.
-        # Conservatively abstain rather than assign that increment.
-        if segment[-1]["raw"] > segment[-2]["raw"] and segment[-1]["time"] > end:
-            reject("boundary_increment", issued, segment)
-            unknown += 1
-            continue
         if entity == source and (any(v is None for t,v in observations if issued <= t <= end)
                 or any(b[1] is not None and a[1] is not None and b[1]<a[1] for a,b in zip(observations,observations[1:]) if issued <= b[0] <= end)):
             reject("recorder_invalid_or_reset", issued, segment)
             unknown += 1
             continue
         observed = segment[-1]["raw"] > segment[0]["raw"]
+        if segment[-1]["raw"] > segment[-2]["raw"] and segment[-1]["time"] > end:
+            # Earlier in-window increments already establish a positive outcome.
+            observed = segment[-2]["raw"] > segment[0]["raw"]
+            if not observed:
+                # Resolve only with the same counter and matching endpoint values.
+                left, right = segment[-2:]
+                history = [(t,v) for t,v in observations if left["time"] < t <= right["time"]]
+                baseline = [v for t,v in observations if t <= left["time"]]
+                if (entity != source or not baseline or baseline[-1] != left["raw"]
+                        or not history or history[-1][1] != right["raw"]
+                        or any(v is None for t,v in history)
+                        or any(b<a for a,b in zip([left["raw"]]+[v for t,v in history],
+                                                   [v for t,v in history]))):
+                    reject("boundary_increment", issued, segment)
+                    unknown += 1
+                    continue
+                observed = any(t <= end and v > left["raw"] for t,v in history)
+            boundary_resolved += 1
+        last_end = end
         eligible += 1
         radar = row.get("radar", {}).get("nowcast", {})
         eta = radar.get("eta_minutes")
@@ -89,6 +106,7 @@ def evaluate(samples, observations, now, start, entity=None):
         s["positive_predictions"]=n
         s["precision"]=round(s["hits"]/n,3) if n else None
     return {"scores":scores,"eligible_windows":eligible,"unknown_observation_windows":unknown,
+            "boundary_resolved": boundary_resolved, "skipped_legacy": skipped_legacy,
             "rejection_reasons": reasons, "rejected_windows": rejected[-12:],
             "checkpoint_count": sum(start <= c["time"] <= now for c in checkpoints),
             "usable_checkpoint_count": sum(start <= c["time"] <= now and bool(c.get("usable")) for c in checkpoints),
