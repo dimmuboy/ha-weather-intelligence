@@ -89,6 +89,7 @@ def schema(values, hass):
     add("radar", "image")
     add("air_quality", "sensor")
     add("modeled_uv", "sensor")
+    fields[vol.Optional("shared_rain_counters", default=values.get("shared_rain_counters", []))] = selector.EntitySelector({"filter": [{"domain": "sensor"}], "multiple": True})
     for key, default, low, high in [
         ("max_age_minutes", 60, 1, 1440),
         ("forecast_interval", 30, 5, 180),
