@@ -65,6 +65,8 @@ async def verify(hass, samples, entities, now):
     hybrid = await hass.async_add_executor_job(evaluate, dict(samples), sorted(observations), now, start, entity)
     retained_start = min((r.get("hybrid_prediction", {}).get("issued", now) for r in samples.values()), default=now)
     retained = await hass.async_add_executor_job(evaluate, dict(samples), [], now, retained_start, None)
+    # Recorder-based ETA remains limited to the queried history; do not extrapolate it.
+    retained["recorder_eta_scope_hours"] = 6
     return {"status": "ok" if valid else "no_recorded_states",
             "retained_checkpoint_verification": retained,
             "hybrid": hybrid,
