@@ -179,7 +179,7 @@ def blend_values(values, parameter):
     """Return weighted estimate and transparent diagnostics."""
     if not values:
         return None, {}
-    trained = all(score.get("samples", 0) >= 20 for _, score in values.values())
+    trained = parameter != "precipitation" and all(score.get("samples", 0) >= 20 for _, score in values.values())
     floor = {"temperature": 0.5, "humidity": 2, "wind_speed": 0.3,
              "gust_speed": 0.3, "precipitation": 0.2}.get(parameter, 0.5)
     weights = {source: 1 / max(floor, score["mae"]) if trained else 1
