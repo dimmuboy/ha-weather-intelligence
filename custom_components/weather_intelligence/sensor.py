@@ -6,7 +6,7 @@ from .const import PARAMETERS
 
 async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
-    entities = ([Reading(c, entry.entry_id, key) for key in PARAMETERS if c.options.get(key)]
+    entities = ([Reading(c, entry.entry_id, key) for key in PARAMETERS if c.options.get(key) or (key == "uv_index" and c.options.get("uv_fallback"))]
                        + [Accuracy(c, entry.entry_id, source) for source in [*c.options["providers"], "ensemble_equal", "ensemble_weighted", "ensemble_corrected"]] + [Performance(c, entry.entry_id)] + [Environmental(c, entry.entry_id, key) for key in ('radar', 'lightning', 'air_quality', 'modeled_uv') if c.options.get(key)])
     logging.getLogger(__name__).debug("Sensor setup: %s entities; diagnostics: %s", len(entities), [e.name for e in entities if isinstance(e, (Performance, Environmental))])
     async_add_entities(entities)
