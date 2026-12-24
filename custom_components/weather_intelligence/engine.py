@@ -50,7 +50,7 @@ def select_reading(candidates, now, max_age, parameter):
         return None
     valid = [item for item in candidates
              if item["value"] is not None
-             and 0 <= now - item["reported"] <= 86400
+             and 0 <= now - item["reported"] <= (7*86400 if parameter == "humidity" or (parameter == "uv_index" and item["value"] == 0) else 86400)
              and item.get("device_reported") is not None
              and 0 <= now - item["device_reported"] <= max_age]
     chosen = max(valid, key=lambda item: item["reported"], default=None)
