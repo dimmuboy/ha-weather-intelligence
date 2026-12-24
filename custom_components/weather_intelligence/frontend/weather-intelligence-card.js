@@ -26,12 +26,23 @@ class WeatherIntelligenceCard extends HTMLElement {
       this._nowcast.textContent = "Radar: no fresh data";
       return;
     }
-    const eta = n.eta_minutes;
-    const remaining = eta == null ? null : Math.max(0, Math.round(eta-age));
-    this._nowcast.textContent = "Radar · " +
-      (remaining == null ? "No reliable arrival estimate" : remaining === 0 ? "Precipitation expected now / estimate elapsed" : "Precipitation expected in ~" + remaining + " min") +
+    const attrs = this._hass?.states[weather]?.attributes || {};
+    const h = attrs.hybrid_nowcast;
+    const arrival = h?.arrival_timestamp;
+    const remaining = Number.isFinite(arrival) ? Math.ceil((arrival*1000-Date.now())/60000) : null;
+    const time = remaining > 0 ? new Intl.DateTimeFormat(this._hass?.locale?.language || "en", {
+      hour:"2-digit", minute:"2-digit", timeZone:this._hass?.config?.time_zone || undefined
+    }).format(new Date(arrival*1000)) : null;
+    const status = h?.status;
+    const headline = time ? "Precipitation expected at " + time + " (~" + remaining + " min)" :
+      status === "measured_rain" ? "Precipitation detected by station" :
+      status === "local_echo_unconfirmed" ? "Radar precipitation nearby · not confirmed at station" :
+      status === "arrival_estimate_elapsed" || remaining <= 0 && arrival != null ? "Arrival estimate elapsed · not confirmed" :
+      status === "model_rain_possible" ? "Precipitation possible · no reliable arrival time" :
+      "No reliable arrival estimate";
+    this._nowcast.textContent = headline +
       (n.nearest_echo_km == null ? "" : " · nearest precipitation " + n.nearest_echo_km + " km") +
-      " · frame " + Math.round(age) + " min old";
+      " · radar " + Math.round(age) + " min old";
   }
   getCardSize() { return Math.max(1, this._cards.length); }
   async _build() {
