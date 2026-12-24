@@ -98,6 +98,11 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 active = select_reading([i for i in items if i["entity_id"] == previous.get("source")], now, self.options["max_age_minutes"] * 60, key)
                 if active and active["freshness"] == "direct":
                     chosen = active
+            if key == "rain_total" and chosen:
+                shared = set(self.options.get("shared_rain_counters", []))
+                peers = [i for i in items if i["entity_id"] in shared and i["value"] is not None]
+                if chosen["entity_id"] in shared and len(peers)>=2 and all(0<=now-(i.get("device_reported") or 0)<=300 for i in peers) and len({i["value"] for i in peers})==1:
+                    chosen = {**chosen, "synchronized_group": sorted(shared)}
             result[key] = chosen
         previous = self.archive.get("rain_baseline")
         result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], previous)
@@ -311,7 +316,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
             issued = dt_util.utcnow().timestamp()
             hybrid = hybrid_nowcast(self.raw_radar["nowcast"], stamp, issued,
                 self.readings(issued).get("rain_rate"), self.ensemble_rows,
-                max(3600, self.options["forecast_interval"]*120))
+                max(3600, self.options["forecast_interval"]*120), self.latest_forecasts.values())
             self.raw_radar["hybrid"] = hybrid
             sample = self.archive.get("radar_samples", {}).get(str(int(stamp)))
             if sample is not None and hybrid is not None and "hybrid_prediction" not in sample:
@@ -319,6 +324,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 counter = self.readings(issued).get("rain_total") or {}
                 sample["counter_checkpoint"] = {"time": issued, "source": counter.get("entity_id"),
                     "raw": counter.get("raw_value"), "reported": counter.get("reported"),
+                    "synchronized_group": counter.get("synchronized_group"),
                     "usable": bool(counter.get("freshness") in ("direct", "device_activity") and not counter.get("quality")
                                    and counter.get("raw_value") is not None
                                    and 0 <= issued-(counter.get("device_reported") or counter.get("reported", 0)) <= 300)}
