@@ -57,7 +57,8 @@ def evaluate(samples, observations, now, start, entity=None):
             source = None  # no single transport history can resolve boundaries or ETA
         if entity == source and (any(v is None for t,v in observations if issued <= t <= end)
                 or any(b[1] is not None and a[1] is not None and b[1]<a[1] for a,b in zip(observations,observations[1:]) if issued <= b[0] <= end)):
-            reject("recorder_invalid_or_reset", issued, segment)
+            invalid = any(v is None for t,v in observations if issued <= t <= end)
+            reject("recorder_unavailable" if invalid else "recorder_counter_decrease", issued, segment)
             unknown += 1
             continue
         observed = segment[-1]["raw"] > segment[0]["raw"]
