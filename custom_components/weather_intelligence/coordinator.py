@@ -66,6 +66,8 @@ class WeatherCoordinator(DataUpdateCoordinator):
         # or a model. Only configured physical measurement candidates are used.
         device_activity = {}
         devices = {}
+        shared_devices = set(self.options.get("shared_station_devices", []))
+        physical_activity = 0
         for entity_id in {e for k in PARAMETERS for e in self.options.get(k, [])}:
             entry = registry.async_get(entity_id)
             state = self.hass.states.get(entity_id)
@@ -76,6 +78,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
                 device_activity[entry.device_id] = max(
                     device_activity.get(entry.device_id, 0),
                     state.last_reported.timestamp())
+        physical_activity = max((device_activity.get(d, 0) for d in shared_devices), default=0)
         for key, (_, unit) in PARAMETERS.items():
             items = []
             for entity_id in self.options.get(key, []):
@@ -89,7 +92,9 @@ class WeatherCoordinator(DataUpdateCoordinator):
                     value = None
                 items.append({"entity_id": entity_id, "value": value,
                               "reported": state.last_reported.timestamp(),
-                              "device_reported": device_activity.get(devices.get(entity_id))})
+                              "device_reported": device_activity.get(devices.get(entity_id)),
+                              "physical_group": sorted(shared_devices) if devices.get(entity_id) in shared_devices else None,
+                              "physical_reported": physical_activity if devices.get(entity_id) in shared_devices else None})
             chosen = select_reading(items, now, self.options["max_age_minutes"] * 60, key)
             if key == "rain_total" and chosen:
                 previous = self.archive.get("rain_baseline") or {}
@@ -101,8 +106,18 @@ class WeatherCoordinator(DataUpdateCoordinator):
             if key == "rain_total" and chosen:
                 shared = set(self.options.get("shared_rain_counters", []))
                 peers = [i for i in items if i["entity_id"] in shared and i["value"] is not None]
-                if chosen["entity_id"] in shared and len(peers)>=2 and all(0<=now-(i.get("device_reported") or 0)<=300 for i in peers) and len({i["value"] for i in peers})==1:
+                if chosen["entity_id"] in shared and len(peers)==len(shared) and len(peers)>=2 and all(0<=now-(i.get("device_reported") or 0)<=300 for i in peers) and len({i["value"] for i in peers})==1:
                     chosen = {**chosen, "synchronized_group": sorted(shared)}
+            if key == "uv_index" and chosen is None:
+                fallback = []
+                for eid in self.options.get("uv_fallback", []):
+                    state = self.hass.states.get(eid)
+                    value = number(state.state) if state else None
+                    if value is not None and value >= 0:
+                        fallback.append({"entity_id": eid, "value": value, "reported": state.last_reported.timestamp()})
+                chosen = select_reading(fallback, now, self.options["max_age_minutes"]*60, key)
+                if chosen:
+                    chosen = {**chosen, "freshness": "modeled", "quality": "modeled_uv"}
             result[key] = chosen
         previous = self.archive.get("rain_baseline")
         result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], previous)
