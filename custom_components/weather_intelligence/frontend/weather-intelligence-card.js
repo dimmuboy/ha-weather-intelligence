@@ -34,7 +34,8 @@ class WeatherIntelligenceCard extends HTMLElement {
       hour:"2-digit", minute:"2-digit", timeZone:this._hass?.config?.time_zone || undefined
     }).format(new Date(arrival*1000)) : null;
     const status = h?.status;
-    const headline = time ? "Precipitation expected at " + time + " (~" + remaining + " min)" :
+    const kind = {snow:"Snow", rain:"Rain", mixed:"Mixed precipitation"}[h?.precipitation_type] || "Precipitation";
+    const headline = time ? kind + " expected at " + time + " (~" + remaining + " min)" :
       status === "measured_rain" ? "Precipitation detected by station" :
       status === "local_echo_unconfirmed" ? "Radar precipitation nearby · not confirmed at station" :
       status === "arrival_estimate_elapsed" || remaining <= 0 && arrival != null ? "Arrival estimate elapsed · not confirmed" :
