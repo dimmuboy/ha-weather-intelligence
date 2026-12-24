@@ -2,7 +2,7 @@
 import math
 
 
-def hybrid_nowcast(radar, stamp, now, rain, models, max_model_age):
+def hybrid_nowcast(radar, stamp, now, rain, models, max_model_age, provider_rows=()):
     age = (now-stamp)/60
     if not 0 <= age <= 20:
         return None
@@ -36,7 +36,17 @@ def hybrid_nowcast(radar, stamp, now, rain, models, max_model_age):
         status = "model_rain_possible"
     else:
         status = "uncertain"
-    return {"status": status, "issued": now, "radar_age_minutes": round(age,1),
+    target = stamp + eta*60 if status == "approaching_echo" else now
+    votes = []
+    for rows in provider_rows:
+        nearby = [r for r in rows if abs(r["valid"]-target)<=3600 and 0<=now-r["issued"]<=max_model_age]
+        if nearby:
+            condition = min(nearby, key=lambda r:abs(r["valid"]-target)).get("condition")
+            kind = {"snowy":"snow", "snowy-rainy":"mixed", "rainy":"rain", "pouring":"rain"}.get(condition)
+            if kind:
+                votes.append(kind)
+    kind = votes[0] if len(votes)>=2 and len(set(votes))==1 else None
+    return {"precipitation_type": kind, "type_evidence": "model_agreement" if kind else "unknown", "status": status, "issued": now, "radar_age_minutes": round(age,1),
             "eta_minutes": remaining if status == "approaching_echo" else None,
             "arrival_timestamp": stamp + eta*60 if status == "approaching_echo" else None,
             "rain_rate_mm_h": rate if measured or dry_supported else None,
