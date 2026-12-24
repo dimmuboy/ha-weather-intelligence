@@ -98,12 +98,15 @@ def continuous_rain(reading, previous):
         total = 0.0
     else:
         total = previous["total"]
-        if previous["source"] == source and reported > previous["reported"]:
+        if previous["source"] != source and reading.get("synchronized_group") and reading.get("synchronized_group") == previous.get("synchronized_group") and reported >= previous["reported"]:
+            total += max(0.0, raw - previous["raw"])
+        elif previous["source"] == source and reported > previous["reported"]:
             total += max(0.0, raw - previous["raw"])
         elif reported <= previous["reported"] and previous["source"] == source:
             return {**reading, "value": total, "raw_value": raw}, previous
     return {**reading, "value": round(total, 4), "raw_value": raw}, {
-        "source": source, "raw": raw, "reported": reported, "total": total}
+        "source": source, "raw": raw, "reported": reported, "total": total,
+        "synchronized_group": reading.get("synchronized_group")}
 
 def temperature_scores(forecasts, observations):
     # Observations are hourly buckets, forecasts are selected nearest desired lead.
