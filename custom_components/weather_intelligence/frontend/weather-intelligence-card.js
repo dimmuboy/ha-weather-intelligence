@@ -20,13 +20,19 @@ class WeatherIntelligenceCard extends HTMLElement {
   _updateNowcast() {
     if (!this._nowcast) return;
     const weather = this._config.weather_entity || "weather.weather_intelligence";
-    const n = this._hass?.states[weather]?.attributes?.radar_nowcast;
+    const attrs = this._hass?.states[weather]?.attributes || {};
+    const format = stamp => new Intl.DateTimeFormat(this._hass?.locale?.language || "en", {hour:"2-digit", minute:"2-digit", timeZone:this._hass?.config?.time_zone || undefined}).format(new Date(stamp*1000));
+    const kinds = {snow:"Snow", rain:"Rain", mixed:"Mixed precipitation", hail:"Hail"};
+    if (this._modelcast) {
+      const events = (attrs.model_precipitation || []).filter(e => e.valid*1000 > Date.now());
+      this._modelcast.textContent = events.length ? "Model forecast · " + events.map(e => (kinds[e.type] || "Precipitation") + " around " + format(e.valid) + " (" + e.support + "/" + e.providers + " models)").join(" · ") : "Model forecast · No agreed precipitation type in next 6 h";
+    }
+    const n = attrs.radar_nowcast;
     const age = n ? (Date.now()-Date.parse(n.timestamp))/60000 : Infinity;
     if (!n || !Number.isFinite(age) || age < 0 || age > 20) {
-      this._nowcast.textContent = "Radar: no fresh data";
+      this._nowcast.textContent = "Radar nowcast · Waiting for fresh radar data";
       return;
     }
-    const attrs = this._hass?.states[weather]?.attributes || {};
     const h = attrs.hybrid_nowcast;
     const arrival = h?.arrival_timestamp;
     const remaining = Number.isFinite(arrival) ? Math.ceil((arrival*1000-Date.now())/60000) : null;
@@ -41,7 +47,7 @@ class WeatherIntelligenceCard extends HTMLElement {
       status === "arrival_estimate_elapsed" || remaining <= 0 && arrival != null ? "Arrival estimate elapsed · not confirmed" :
       status === "model_rain_possible" ? "Precipitation possible · no reliable arrival time" :
       "No reliable arrival estimate";
-    this._nowcast.textContent = headline +
+    this._nowcast.textContent = "Radar nowcast · " + (time ? "Calculated · " : "") + headline + (time && h?.precipitation_type ? " · type from models" : "") +
       (n.nearest_echo_km == null ? "" : " · nearest precipitation " + n.nearest_echo_km + " km") +
       " · radar " + Math.round(age) + " min old";
   }
@@ -128,10 +134,14 @@ class WeatherIntelligenceCard extends HTMLElement {
         this._cards.push(forecast);
       }
       this._nowcast = null;
+      this._modelcast = null;
       if (config.show_nowcast !== false) {
         this._nowcast = document.createElement("ha-card");
         this._nowcast.className = "message";
         stack.append(this._nowcast);
+        this._modelcast = document.createElement("ha-card");
+        this._modelcast.className = "message";
+        stack.append(this._modelcast);
         this._updateNowcast();
       }
       for (const childConfig of configs) {
