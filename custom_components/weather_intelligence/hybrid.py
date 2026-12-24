@@ -38,6 +38,7 @@ def hybrid_nowcast(radar, stamp, now, rain, models, max_model_age):
         status = "uncertain"
     return {"status": status, "issued": now, "radar_age_minutes": round(age,1),
             "eta_minutes": remaining if status == "approaching_echo" else None,
+            "arrival_timestamp": stamp + eta*60 if status == "approaching_echo" else None,
             "rain_rate_mm_h": rate if measured or dry_supported else None,
             "rain_rate_evidence": "direct" if measured else "device_activity_zero" if dry_supported else "unknown",
             "model_precipitation_mm": amount,
