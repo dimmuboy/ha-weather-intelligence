@@ -43,7 +43,9 @@ def evaluate(samples, observations, now, start, entity=None):
             continue
         segment = segment[:stop+1]
         source = segment[0]["source"]
-        if not source or any(not c["usable"] or c["source"] != source or c["raw"] is None for c in segment):
+        group = segment[0].get("synchronized_group")
+        same_group = bool(group and all(c.get("synchronized_group")==group for c in segment))
+        if not source or any(not c["usable"] or (c["source"] != source and not same_group) or c["raw"] is None for c in segment):
             reject("missing_counter" if not source or any(c["raw"] is None for c in segment) else "source_changed" if any(c["source"] != source for c in segment) else "unusable_counter", issued, segment)
             unknown += 1
             continue
@@ -51,6 +53,8 @@ def evaluate(samples, observations, now, start, entity=None):
             reject("checkpoint_gap" if any(b["time"]-a["time"]>420 for a,b in zip(segment,segment[1:])) else "counter_reset", issued, segment)
             unknown += 1
             continue
+        if same_group and any(c["source"] != source for c in segment):
+            source = None  # no single transport history can resolve boundaries or ETA
         if entity == source and (any(v is None for t,v in observations if issued <= t <= end)
                 or any(b[1] is not None and a[1] is not None and b[1]<a[1] for a,b in zip(observations,observations[1:]) if issued <= b[0] <= end)):
             reject("recorder_invalid_or_reset", issued, segment)
