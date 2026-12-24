@@ -57,12 +57,35 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
         valid = [s.state for s in states if s and s.state in CONDITIONS]
         return Counter(valid).most_common(1)[0][0] if valid else None
 
+    def _model_precipitation(self, now):
+        groups = {}
+        max_age = max(3600, self.coordinator.options["forecast_interval"]*120)
+        kinds = {"rainy":"rain", "pouring":"rain", "lightning-rainy":"rain", "snowy":"snow", "snowy-rainy":"mixed", "hail":"hail"}
+        for source, rows in self.coordinator.latest_forecasts.items():
+            for row in rows:
+                if now < row["valid"] <= now+21600 and 0 <= now-row["issued"] <= max_age:
+                    groups.setdefault(row["valid"], {})[source] = row.get("condition")
+        events = []
+        previous = None
+        for valid, sources in sorted(groups.items()):
+            votes = Counter(kinds.get(c) for c in sources.values() if c in CONDITIONS)
+            count = sum(votes.values())
+            kind, support = votes.most_common(1)[0] if votes else (None, 0)
+            if kind and support >= 2 and support > count/2:
+                if kind != previous:
+                    events.append({"type":kind, "valid":valid, "support":support, "providers":count, "resolution_minutes":60})
+                previous = kind
+            else:
+                previous = None
+        return events[:3]
+
     @property
     def extra_state_attributes(self):
         radar = self.coordinator.raw_radar or {}
         stamp = dt_util.parse_datetime(radar.get("timestamp", ""))
         nowcast = radar.get("nowcast") if stamp and 0 <= (dt_util.utcnow()-stamp).total_seconds() <= 1200 else None
-        return {"next_hour_blend": self.coordinator.ensemble_diagnostics,
+        return {"model_precipitation": self._model_precipitation(dt_util.utcnow().timestamp()),
+                "next_hour_blend": self.coordinator.ensemble_diagnostics,
                 "ensemble_scores": {k:v for k,v in self.coordinator.parameter_scores.items() if k.startswith("ensemble_")},
                 "hybrid_nowcast": radar.get("hybrid") if nowcast else None,
                 "radar_nowcast": {**nowcast, "timestamp": radar["timestamp"]} if nowcast else None}
