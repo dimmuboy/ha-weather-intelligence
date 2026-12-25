@@ -1,10 +1,14 @@
 """Checkpoint-based provisional verification of nonoverlapping windows."""
 
+from bisect import bisect_left, bisect_right
+from collections import Counter
+
 def evaluate(samples, observations, now, start, entity=None):
     scores = {k: dict(hits=0, false_alarms=0, misses=None, correct_negatives=None)
               for k in ("radar", "model", "hybrid")}
     checkpoints = sorted((r["counter_checkpoint"] for r in samples.values()
                           if r.get("counter_checkpoint")), key=lambda c:c["time"])
+    times = [c["time"] for c in checkpoints]
     unknown = eligible = 0
     reasons = {}
     rejected = []
@@ -31,7 +35,7 @@ def evaluate(samples, observations, now, start, entity=None):
         if not row.get("counter_checkpoint"):
             skipped_legacy += 1
             continue
-        segment = [c for c in checkpoints if issued <= c["time"] <= end+420]
+        segment = checkpoints[bisect_left(times, issued):bisect_right(times, end+420)]
         if not segment or segment[0]["time"] != issued:
             reject("missing_start_checkpoint", issued, segment)
             unknown += 1
@@ -46,7 +50,7 @@ def evaluate(samples, observations, now, start, entity=None):
         group = segment[0].get("synchronized_group")
         same_group = bool(group and all(c.get("synchronized_group")==group for c in segment))
         if not source or any(not c["usable"] or (c["source"] != source and not same_group) or c["raw"] is None for c in segment):
-            reject("missing_counter" if not source or any(c["raw"] is None for c in segment) else "source_changed" if any(c["source"] != source for c in segment) else "unusable_counter", issued, segment)
+            reject("missing_counter" if not source or any(c["raw"] is None for c in segment) else "source_changed" if any(c["source"] != source for c in segment) else next((c["rejection_reason"] for c in segment if not c["usable"] and c.get("rejection_reason")), "unusable_counter"), issued, segment)
             unknown += 1
             continue
         if any(b["time"]-a["time"]>420 or b["raw"]<a["raw"] for a,b in zip(segment,segment[1:])):
@@ -94,7 +98,7 @@ def evaluate(samples, observations, now, start, entity=None):
                 scores[key]["hits" if observed else "false_alarms"] += 1
         # ETA is only scored after a preceding 30-minute unchanged counter,
         # with recent checkpoints and a recorded increase on the same transport.
-        prior = [c for c in checkpoints if issued-2100 <= c["time"] <= issued]
+        prior = checkpoints[bisect_left(times, issued-2100):bisect_right(times, issued)]
         if (hp and h["status"]=="approaching_echo" and observed and entity==source
                 and h.get("eta_minutes") is not None and prior
                 and prior[0]["time"] <= issued-1800
@@ -113,6 +117,7 @@ def evaluate(samples, observations, now, start, entity=None):
     return {"scores":scores,"eligible_windows":eligible,"unknown_observation_windows":unknown,
             "boundary_resolved": boundary_resolved, "skipped_legacy": skipped_legacy,
             "rejection_reasons": reasons, "rejected_windows": rejected[-12:],
+            "checkpoint_rejection_reasons": dict(Counter(c.get("rejection_reason") or "legacy_unknown" for c in checkpoints if start <= c["time"] <= now and not c.get("usable"))),
             "checkpoint_count": sum(start <= c["time"] <= now for c in checkpoints),
             "usable_checkpoint_count": sum(start <= c["time"] <= now and bool(c.get("usable")) for c in checkpoints),
             "eta_mae_minutes":round(sum(errors)/len(errors),1) if errors else None,
