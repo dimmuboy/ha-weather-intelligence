@@ -14,7 +14,7 @@ from .radar_client import fetch_radar
 from .nowcast import analyze
 from .hybrid import hybrid_nowcast
 from .verification import verify
-from .engine import ensemble_forecasts, counter_streams, compact_forecasts
+from .engine import ensemble_forecasts, counter_streams, compact_forecasts, shared_rain
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
 _LOGGER = logging.getLogger(__name__)
@@ -126,7 +126,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
                     chosen = {**chosen, "freshness": "modeled", "quality": "modeled_uv"}
             result[key] = chosen
         previous = self.archive.get("rain_baseline")
-        result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], previous)
+        result["rain_total"], self.archive["rain_baseline"] = shared_rain(result["rain_total"], previous, self.archive.get("rain_counter_streams", {}), self.options.get("shared_rain_counters", []))
         if self.archive["rain_baseline"] != previous:
             self.archive_dirty = True
         return frost_flags(result, self.options.get("frost_mode", "automatic"),
