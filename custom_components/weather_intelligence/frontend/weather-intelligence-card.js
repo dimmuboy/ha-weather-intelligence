@@ -15,6 +15,7 @@ class WeatherIntelligenceCard extends HTMLElement {
     this._hass = hass;
     for (const card of this._cards) card.hass = hass;
     this._updateNowcast();
+    this._updateEnvironment();
     if (this._config && !this._cards.length && !this._building) this._build();
   }
   _updateNowcast() {
@@ -51,6 +52,22 @@ class WeatherIntelligenceCard extends HTMLElement {
     this._nowcast.textContent = "Radar nowcast · " + (time || status === "no_echo_on_trajectory" ? "Calculated · " : "") + headline + (time && h?.precipitation_type ? " · type from models" : "") +
       (n.nearest_echo_km == null ? "" : " · nearest precipitation " + n.nearest_echo_km + " km") +
       " · radar " + Math.round(age) + " min old";
+  }
+  _updateEnvironment() {
+    if (!this._environment || !this._hass) return;
+    const states = this._hass.states;
+    const sources = key => states[this._config[key + "_entity"] || "sensor.weather_intelligence_" + key]?.attributes?.sources || {};
+    const valid = v => v != null && v !== "" && Number.isFinite(Number(v));
+    const aqi = Object.entries(sources("air_quality_sources")).filter(([id,v]) => /air_quality_index|_aqi$/.test(id) && valid(v.value));
+    const uv = states[this._config.uv_entity || "sensor.weather_intelligence_uv_index"];
+    const radar = states[this._config.weather_entity || "weather.weather_intelligence"]?.attributes?.radar_nowcast;
+    const lightning = Object.entries(sources("lightning_sources")).filter(([id,v]) => /distance/.test(id) && valid(v.value));
+    const lines = [];
+    for (const [id,v] of aqi) lines.push((states[id]?.attributes?.friendly_name || id) + ": " + v.value);
+    lines.push("UV: " + (valid(uv?.state) ? uv.state + (uv.attributes?.freshness === "modeled" ? " (model)" : "") : "—"));
+    lines.push("Nearest radar echo: " + (valid(radar?.nearest_echo_km) ? radar.nearest_echo_km + " km" : "—"));
+    for (const [id,v] of lightning) lines.push("Last lightning distance: " + v.value + " " + (v.unit || "") + (v.reported ? " · reported " + new Date(v.reported).toLocaleString() : ""));
+    this._environment.replaceChildren(...lines.map(line => {const div = document.createElement("div"); div.textContent = line; return div;}));
   }
   getCardSize() { return Math.max(1, this._cards.length); }
   async _build() {
@@ -101,20 +118,6 @@ class WeatherIntelligenceCard extends HTMLElement {
         configs.push({type: "custom:bubble-card", card_type: "button", button_type: "state",
           entity, icon: "mdi:chart-line", show_state: true, tap_action: {action: "more-info"}});
       }
-      if (config.show_environment !== false) {
-        for (const [key, name, icon] of [
-          ["air_quality_sources", "Air quality sources", "mdi:air-filter"],
-          ["modeled_uv_sources", "UV model sources", "mdi:sun-wireless"],
-          ["radar_sources", "Radar sources", "mdi:radar"],
-          ["lightning_sources", "Lightning sources", "mdi:weather-lightning"]
-        ]) {
-          const entity = id(key + "_entity", "sensor.weather_intelligence_" + key);
-          if (!this._hass || this._hass.states[entity]) configs.push({
-            type:"custom:bubble-card", card_type:"button", button_type:"state",
-            entity, name, icon, show_state:true, tap_action:{action:"more-info"}
-          });
-        }
-      }
       message.remove();
       if (config.show_logo !== false) {
         const header = document.createElement("div");
@@ -144,6 +147,13 @@ class WeatherIntelligenceCard extends HTMLElement {
         this._modelcast.className = "message";
         stack.append(this._modelcast);
         this._updateNowcast();
+      }
+      this._environment = null;
+      if (config.show_environment !== false) {
+        this._environment = document.createElement("ha-card");
+        this._environment.className = "message";
+        stack.append(this._environment);
+        this._updateEnvironment();
       }
       for (const childConfig of configs) {
         const card = document.createElement("bubble-card");
