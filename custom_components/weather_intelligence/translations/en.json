@@ -21,7 +21,14 @@
           "radar": "Radar images (reserved)",
           "max_age_minutes": "Maximum report age (minutes)",
           "forecast_interval": "Forecast archive interval (minutes)",
-          "retention_days": "Retention (days)"
+          "retention_days": "Retention (days)",
+          "frost_mode": "Frost protection mode",
+          "heater_entity": "Heater status entity",
+          "shared_station_devices": "Shared station devices",
+          "shared_rain_counters": "Shared rain counters",
+          "uv_fallback": "UV fallback",
+          "air_quality": "Air quality sources",
+          "modeled_uv": "Modeled UV sources"
         }
       }
     },
@@ -51,12 +58,28 @@
           "radar": "Radar images (reserved)",
           "max_age_minutes": "Maximum report age (minutes)",
           "forecast_interval": "Forecast archive interval (minutes)",
-          "retention_days": "Retention (days)"
+          "retention_days": "Retention (days)",
+          "frost_mode": "Frost protection mode",
+          "heater_entity": "Heater status entity",
+          "shared_station_devices": "Shared station devices",
+          "shared_rain_counters": "Shared rain counters",
+          "uv_fallback": "UV fallback",
+          "air_quality": "Air quality sources",
+          "modeled_uv": "Modeled UV sources"
         }
       }
     },
     "error": {
       "missing_sources": "Select a forecast provider and temperature sensor."
+    }
+  },
+  "selector": {
+    "frost_mode": {
+      "options": {
+        "automatic": "Automatic",
+        "heated": "Heated station",
+        "disabled": "Disabled"
+      }
     }
   }
 }
