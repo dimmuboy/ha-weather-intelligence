@@ -46,8 +46,9 @@ class WeatherIntelligenceCard extends HTMLElement {
       status === "local_echo_unconfirmed" ? "Radar precipitation nearby · not confirmed at station" :
       status === "arrival_estimate_elapsed" || remaining <= 0 && arrival != null ? "Arrival estimate elapsed · not confirmed" :
       status === "model_rain_possible" ? "Precipitation possible · no reliable arrival time" :
+      status === "no_echo_on_trajectory" ? "No precipitation on calculated trajectory" :
       "No reliable arrival estimate";
-    this._nowcast.textContent = "Radar nowcast · " + (time ? "Calculated · " : "") + headline + (time && h?.precipitation_type ? " · type from models" : "") +
+    this._nowcast.textContent = "Radar nowcast · " + (time || status === "no_echo_on_trajectory" ? "Calculated · " : "") + headline + (time && h?.precipitation_type ? " · type from models" : "") +
       (n.nearest_echo_km == null ? "" : " · nearest precipitation " + n.nearest_echo_km + " km") +
       " · radar " + Math.round(age) + " min old";
   }
