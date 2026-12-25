@@ -59,3 +59,26 @@ def test_frost_flags():
 
 def test_forecast_values():
     assert engine.forecast_values({"wind_speed": 36, "humidity": 90}, {"wind_speed_unit": "km/h"}) == {"wind_speed": 10, "humidity": 90}
+
+def test_counter_streams_independent_and_restart():
+    a = {"entity_id":"a","value":100,"reported":10}
+    b = {"entity_id":"b","value":100,"reported":11}
+    streams = engine.counter_streams([a,b], {}, 12, 60)
+    streams = engine.counter_streams([{**a,"value":101,"reported":13}], streams, 14, 60)
+    assert streams["a"]["raw"] == 101 and streams["b"]["raw"] == 100
+    assert engine.counter_streams([a], streams, 14, 60) == streams
+    streams = engine.counter_streams([{**a,"value":0,"reported":15}], streams, 16, 60)
+    assert streams["a"]["resets"] == 1
+
+def test_compaction_preserves_scores():
+    rows = [{"source":"a","valid":86400,"issued":i,"temperature":i/1000} for i in (0,100,1000,5000)]
+    actual = {"86400": 3}
+    compact = engine.compact_forecasts(rows, 100000)
+    assert len(compact) < len(rows)
+    assert engine.temperature_scores(rows, actual) == engine.temperature_scores(compact, actual)
+
+def test_heater_only_protects_wind():
+    readings = {"temperature":{"value":0},"humidity":{"value":95},"wind_speed":{"value":0},"rain_total":{"value":10}}
+    result = engine.frost_flags(readings, "heated", True)
+    assert "quality" not in result["wind_speed"]
+    assert result["rain_total"]["quality"] == "possible_icing"
