@@ -123,7 +123,9 @@ class WeatherCoordinator(DataUpdateCoordinator):
         result["rain_total"], self.archive["rain_baseline"] = continuous_rain(result["rain_total"], previous)
         if self.archive["rain_baseline"] != previous:
             self.archive_dirty = True
-        return frost_flags(result)
+        return frost_flags(result, self.options.get("frost_mode", "automatic"),
+                           self.hass.states.is_state(self.options["heater_entity"], "on")
+                           if self.options.get("heater_entity") else self.options.get("frost_mode") == "heated")
 
     def environmental(self, now):
         radar = {}
@@ -337,9 +339,13 @@ class WeatherCoordinator(DataUpdateCoordinator):
             if sample is not None and hybrid is not None and "hybrid_prediction" not in sample:
                 sample["hybrid_prediction"] = dict(hybrid)
                 counter = self.readings(issued).get("rain_total") or {}
+                reason = ("counter_unavailable" if counter.get("raw_value") is None else
+                          counter.get("quality") or ("stale_counter" if counter.get("freshness") not in ("direct", "device_activity") else
+                          "device_inactive" if not 0 <= issued-(counter.get("device_reported") or counter.get("reported", 0)) <= 300 else None))
                 sample["counter_checkpoint"] = {"time": issued, "source": counter.get("entity_id"),
                     "raw": counter.get("raw_value"), "reported": counter.get("reported"),
                     "synchronized_group": counter.get("synchronized_group"),
+                    "rejection_reason": reason,
                     "usable": bool(counter.get("freshness") in ("direct", "device_activity") and not counter.get("quality")
                                    and counter.get("raw_value") is not None
                                    and 0 <= issued-(counter.get("device_reported") or counter.get("reported", 0)) <= 300)}
