@@ -95,3 +95,15 @@ def test_shared_rain_lag_and_switch():
     assert result["value"] == 2
     result,state = engine.shared_rain(row("b",103,4),state,streams,group)
     assert result["value"] == 3
+
+def test_precipitation_interval_and_separate_scores():
+    interval = engine.precipitation_interval("shmu", 7200)
+    assert interval == {"precipitation_interval_start":3600,"precipitation_interval_end":7200}
+    assert engine.precipitation_interval("open_meteo",7200) == interval
+    assert engine.precipitation_interval("met",7200) == {}
+    rows = [{"source":"a","issued":3600,"valid":7200,"precipitation":2,**interval},
+            {"source":"b","issued":3600,"valid":7200,"precipitation":2}]
+    scores = engine.parameter_scores(rows, {"3600":{"precipitation":2},"7200":{"precipitation":0}})
+    assert scores["a"]["precipitation_normalized"]["1"]["mae"] == 0
+    assert scores["a"]["precipitation"]["1"]["mae"] == 2
+    assert "precipitation_normalized" not in scores["b"]
