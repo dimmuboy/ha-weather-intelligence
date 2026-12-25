@@ -14,7 +14,7 @@ from .radar_client import fetch_radar
 from .nowcast import analyze
 from .hybrid import hybrid_nowcast
 from .verification import verify
-from .engine import ensemble_forecasts
+from .engine import ensemble_forecasts, counter_streams, compact_forecasts
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
 _LOGGER = logging.getLogger(__name__)
@@ -96,6 +96,12 @@ class WeatherCoordinator(DataUpdateCoordinator):
                               "physical_group": sorted(shared_devices) if devices.get(entity_id) in shared_devices else None,
                               "physical_reported": physical_activity if devices.get(entity_id) in shared_devices else None})
             chosen = select_reading(items, now, self.options["max_age_minutes"] * 60, key)
+            if key == "rain_total":
+                old_streams = self.archive.get("rain_counter_streams", {})
+                streams = counter_streams(items, old_streams, now, self.options["max_age_minutes"] * 60)
+                if streams != old_streams:
+                    self.archive["rain_counter_streams"] = streams
+                    self.archive_dirty = True
             if key == "rain_total" and chosen:
                 previous = self.archive.get("rain_baseline") or {}
                 # Prefer continuity while the previous counter is directly fresh.
@@ -354,6 +360,9 @@ class WeatherCoordinator(DataUpdateCoordinator):
             before = (len(self.archive["forecasts"]), len(self.archive["observations"]), len(self.archive.get("parameter_observations", {})))
             cutoff = now - self.options["retention_days"] * 86400
             self.archive["forecasts"] = [r for r in self.archive["forecasts"] if r["issued"] >= cutoff]
+            original = self.archive["forecasts"]
+            compacted = await self.hass.async_add_executor_job(compact_forecasts, list(original), now)
+            self.archive["forecasts"] = compacted + original[len(original):]
             self.archive["observations"] = {k:v for k,v in self.archive["observations"].items() if int(k)>=cutoff}
             self.archive["parameter_observations"] = {k:v for k,v in self.archive.get("parameter_observations", {}).items() if int(k)>=cutoff}
             self.last_prune = now
