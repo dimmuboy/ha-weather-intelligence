@@ -21,7 +21,14 @@
           "radar": "Radarové snímky (pripravované)",
           "max_age_minutes": "Maximálny vek merania (minúty)",
           "forecast_interval": "Interval archivácie (minúty)",
-          "retention_days": "Uchovávanie (dni)"
+          "retention_days": "Uchovávanie (dni)",
+          "frost_mode": "Ochrana proti námraze",
+          "heater_entity": "Entita vyhrievania",
+          "shared_station_devices": "Spoločné zariadenia stanice",
+          "shared_rain_counters": "Spoločné počítadlá zrážok",
+          "uv_fallback": "Náhradný UV index",
+          "air_quality": "Kvalita vzduchu",
+          "modeled_uv": "Modelový UV index"
         }
       }
     },
@@ -51,12 +58,28 @@
           "radar": "Radarové snímky (pripravované)",
           "max_age_minutes": "Maximálny vek merania (minúty)",
           "forecast_interval": "Interval archivácie (minúty)",
-          "retention_days": "Uchovávanie (dni)"
+          "retention_days": "Uchovávanie (dni)",
+          "frost_mode": "Ochrana proti námraze",
+          "heater_entity": "Entita vyhrievania",
+          "shared_station_devices": "Spoločné zariadenia stanice",
+          "shared_rain_counters": "Spoločné počítadlá zrážok",
+          "uv_fallback": "Náhradný UV index",
+          "air_quality": "Kvalita vzduchu",
+          "modeled_uv": "Modelový UV index"
         }
       }
     },
     "error": {
       "missing_sources": "Vyberte predpoveď a teplotný senzor."
+    }
+  },
+  "selector": {
+    "frost_mode": {
+      "options": {
+        "automatic": "Automatická",
+        "heated": "Vyhrievaná stanica",
+        "disabled": "Vypnutá"
+      }
     }
   }
 }
