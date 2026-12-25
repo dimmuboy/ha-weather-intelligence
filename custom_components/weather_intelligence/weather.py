@@ -122,9 +122,8 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
             result.append(item)
         # Publish exactly the archived corrected snapshot, not a hindsight recomputation.
         snapshot = {r["valid"]: r for r in self.coordinator.ensemble_rows
-                    if r["source"] == "ensemble_corrected" and r["valid"] > now
+                    if r["source"] == "ensemble_adaptive" and r["valid"] > now
                     and now-r["issued"] <= max(3600, self.coordinator.options["forecast_interval"]*120)}
-        weighted = {r["valid"]: r for r in self.coordinator.ensemble_rows if r["source"] == "ensemble_weighted" and r["valid"] in snapshot and r["issued"] == snapshot[r["valid"]]["issued"]}
         for item in result:
             row = snapshot.get(datetime.fromisoformat(item["datetime"]).timestamp())
             if row:
@@ -133,14 +132,6 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
                                    ("precipitation","native_precipitation")):
                     if key in row:
                         item[field] = row[key]
-                        if key == "temperature":
-                            horizon = str(min((1,6,12,24,48), key=lambda h: abs(h-(row["valid"]-row["issued"])/3600)))
-                            scores = self.coordinator.parameter_scores
-                            a = scores.get("ensemble_weighted", {}).get(key, {}).get(horizon, {})
-                            b = scores.get("ensemble_corrected", {}).get(key, {}).get(horizon, {})
-                            w = weighted.get(row["valid"], {})
-                            if a.get("samples",0) >= 20 and a.get("samples") == b.get("samples") and a["mae"] < b["mae"] and key in w:
-                                item[field] = w[key]
         return result, diagnostics
 
     async def async_forecast_hourly(self):
