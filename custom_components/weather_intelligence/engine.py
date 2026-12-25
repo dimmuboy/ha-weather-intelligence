@@ -131,12 +131,16 @@ def temperature_scores(forecasts, observations):
                          "bias": round(sum(e)/len(e), 3), "samples": len(e)}
                      for h,e in horizons.items()} for source,horizons in scores.items()}
 
-def frost_flags(readings):
+def frost_flags(readings, mode="automatic", heater_active=False):
     """Potential icing, not a diagnosis."""
+    if mode == "disabled":
+        return readings
     temp = (readings.get("temperature") or {}).get("value")
     humidity = (readings.get("humidity") or {}).get("value")
     if temp is not None and humidity is not None and temp <= 1 and humidity >= 90:
         for key in ("wind_speed", "gust_speed", "rain_total", "rain_rate", "illuminance"):
+            if key in ("wind_speed", "gust_speed") and mode == "heated" and heater_active:
+                continue
             if readings.get(key):
                 readings[key] = {**readings[key], "quality": "possible_icing"}
     return readings
