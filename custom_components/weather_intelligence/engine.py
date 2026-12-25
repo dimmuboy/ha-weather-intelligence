@@ -169,6 +169,13 @@ def parameter_scores(forecasts, observations):
                   if isinstance(v, dict) and parameter in v}
         for source, scores in temperature_scores(rows, actual).items():
             result.setdefault(source, {})[parameter] = scores
+    normalized = [{**r, "valid": r["precipitation_interval_end"], "temperature": r["precipitation"]}
+                  for r in forecasts if "precipitation_interval_end" in r and "precipitation" in r
+                  and r["precipitation_interval_end"] - r["precipitation_interval_start"] == 3600]
+    actual = {str(int(k)+3600): v["precipitation"] for k,v in observations.items()
+              if isinstance(v, dict) and "precipitation" in v}
+    for source, scores in temperature_scores(normalized, actual).items():
+        result.setdefault(source, {})["precipitation_normalized"] = scores
     return result
 
 def hourly_rain(previous, current):
@@ -278,7 +285,7 @@ def compact_forecasts(rows, now):
             distance = abs(lead-horizon)
             if distance > .5:
                 continue
-            for key in ("temperature","humidity","wind_speed","gust_speed","precipitation"):
+            for key in ("temperature","humidity","wind_speed","gust_speed","precipitation","precipitation_interval_end"):
                 if key not in row:
                     continue
                 group = (row["source"], row["valid"], horizon, key)
@@ -322,3 +329,10 @@ def shared_rain(reading, previous, streams, shared):
             "counter_aligned":bool(state.get("aligned_group")),
             "counter_difference":round(max(streams[k]["raw"] for k in group)-min(streams[k]["raw"] for k in group),4)
             if len(group)>=2 and all(k in streams for k in group) else None}, state
+
+def precipitation_interval(domain, valid):
+    """Only explicitly supported hourly accumulation conventions."""
+    if domain in ("shmu", "open_meteo"):
+        return {"precipitation_interval_start": valid-3600,
+                "precipitation_interval_end": valid}
+    return {}
