@@ -92,6 +92,8 @@ def schema(values, hass):
     fields[vol.Optional("shared_station_devices", default=values.get("shared_station_devices", []))] = selector.DeviceSelector({"multiple": True})
     fields[vol.Optional("uv_fallback", default=values.get("uv_fallback", []))] = selector.EntitySelector({"filter": [{"domain": "sensor"}], "multiple": True})
     fields[vol.Optional("shared_rain_counters", default=values.get("shared_rain_counters", []))] = selector.EntitySelector({"filter": [{"domain": "sensor"}], "multiple": True})
+    fields[vol.Optional("frost_mode", default=values.get("frost_mode", "automatic"))] = selector.SelectSelector({"options": ["automatic", "heated", "disabled"], "translation_key": "frost_mode"})
+    fields[vol.Optional("heater_entity", **({"default": values["heater_entity"]} if values.get("heater_entity") else {}))] = selector.EntitySelector({"filter": [{"domain": "switch"}, {"domain": "binary_sensor"}, {"domain": "input_boolean"}]})
     for key, default, low, high in [
         ("max_age_minutes", 60, 1, 1440),
         ("forecast_interval", 30, 5, 180),
