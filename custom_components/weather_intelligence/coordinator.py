@@ -14,7 +14,7 @@ from .radar_client import fetch_radar
 from .nowcast import analyze
 from .hybrid import hybrid_nowcast
 from .verification import verify
-from .engine import ensemble_forecasts, counter_streams, compact_forecasts, shared_rain
+from .engine import precipitation_interval, ensemble_forecasts, counter_streams, compact_forecasts, shared_rain
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
 _LOGGER = logging.getLogger(__name__)
@@ -304,6 +304,9 @@ class WeatherCoordinator(DataUpdateCoordinator):
                             blocking=True, return_response=True)
                     state = self.hass.states.get(entity_id)
                     unit = state.attributes.get("temperature_unit") if state else None
+                    registry_entry = er.async_get(self.hass).async_get(entity_id)
+                    config_entry = self.hass.config_entries.async_get_entry(registry_entry.config_entry_id) if registry_entry and registry_entry.config_entry_id else None
+                    domain = config_entry.domain if config_entry else None
                     count = 0
                     latest = []
                     issued = dt_util.utcnow().timestamp()
@@ -312,6 +315,8 @@ class WeatherCoordinator(DataUpdateCoordinator):
                         values = forecast_values(row, state.attributes if state else {})
                         if valid and values and 0 < valid.timestamp()-issued <= 48*3600:
                             sample = {"source": entity_id, "issued": issued, "valid": valid.timestamp(), **values}
+                            if "precipitation" in sample:
+                                sample.update(precipitation_interval(domain, sample["valid"]))
                             self.archive["forecasts"].append(sample)
                             latest.append({**sample, "condition": row.get("condition")})
                             count += 1
