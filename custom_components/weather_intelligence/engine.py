@@ -200,7 +200,7 @@ def blend_values(values, parameter):
         "sources": len(numbers), "trained": trained}
 
 
-ENSEMBLE_SOURCES = ("ensemble_equal", "ensemble_weighted", "ensemble_corrected")
+ENSEMBLE_SOURCES = ("ensemble_equal", "ensemble_weighted", "ensemble_corrected", "ensemble_adaptive")
 
 def ensemble_forecasts(latest, scores, now, max_age):
     """Build simultaneous forecasts without using future observations."""
@@ -238,7 +238,13 @@ def ensemble_forecasts(latest, scores, now, max_age):
             variants["ensemble_equal"][key] = round(sum(v for v,_ in values.values())/len(values), 2)
             variants["ensemble_weighted"][key] = weighted
             variants["ensemble_corrected"][key] = blend_values(corrected, key)[0]
+            horizon = str(min((1,6,12,24,48), key=lambda h: abs(h-(valid-now)/3600)))
+            a = scores.get("ensemble_weighted", {}).get(key, {}).get(horizon, {})
+            b = scores.get("ensemble_corrected", {}).get(key, {}).get(horizon, {})
+            use_correction = (key == "temperature" and details["trained"] and a.get("samples", 0) >= 30
+                              and a.get("samples") == b.get("samples") and b["mae"] < a["mae"] * 0.95)
+            variants["ensemble_adaptive"][key] = variants["ensemble_corrected"][key] if use_correction else weighted
             if not output:
-                diagnostics[key] = {**details, "bias_corrections": corrections}
+                diagnostics[key] = {**details, "bias_corrections": corrections, "adaptive_mode": "corrected" if use_correction else "weighted"}
         output.extend(r for r in variants.values() if len(r)>3)
     return output, diagnostics
