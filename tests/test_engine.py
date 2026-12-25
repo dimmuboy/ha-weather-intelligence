@@ -82,3 +82,16 @@ def test_heater_only_protects_wind():
     result = engine.frost_flags(readings, "heated", True)
     assert "quality" not in result["wind_speed"]
     assert result["rain_total"]["quality"] == "possible_icing"
+
+def test_shared_rain_lag_and_switch():
+    group = ["a","b"]
+    streams = {k:{"raw":100,"reported":1,"resets":0} for k in group}
+    def row(k,v,t,sync=False):
+        return {"entity_id":k,"value":v,"reported":t,"synchronized_group":group if sync else None}
+    _, state = engine.shared_rain(row("a",100,1,True),None,streams,group)
+    result,state = engine.shared_rain(row("a",102,2),state,streams,group)
+    assert result["value"] == 2
+    result,state = engine.shared_rain(row("b",101,3),state,streams,group)
+    assert result["value"] == 2
+    result,state = engine.shared_rain(row("b",103,4),state,streams,group)
+    assert result["value"] == 3
