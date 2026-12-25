@@ -228,12 +228,12 @@ def ensemble_forecasts(latest, scores, now, max_age):
             weighted, details = blend_values(values, key)
             corrected = dict(values)
             corrections = {}
-            # Start with temperature only; shrink and cap the correction.
-            if key == "temperature" and details["trained"]:
+            # Wind correction is archived for evaluation, not published by adaptive.
+            if key in ("temperature", "wind_speed", "gust_speed") and details["trained"]:
                 for source, (value, score) in values.items():
                     n = score["samples"]
                     adjustment = max(-3., min(3., score.get("bias", 0)*n/(n+40)))
-                    corrected[source] = (value-adjustment, score)
+                    corrected[source] = (max(0., value-adjustment) if key != "temperature" else value-adjustment, score)
                     corrections[source] = round(-adjustment, 3)
             variants["ensemble_equal"][key] = round(sum(v for v,_ in values.values())/len(values), 2)
             variants["ensemble_weighted"][key] = weighted
@@ -248,3 +248,41 @@ def ensemble_forecasts(latest, scores, now, max_age):
                 diagnostics[key] = {**details, "bias_corrections": corrections, "adaptive_mode": "corrected" if use_correction else "weighted"}
         output.extend(r for r in variants.values() if len(r)>3)
     return output, diagnostics
+
+def counter_streams(items, previous, now, max_age):
+    """Keep independent latest counter baselines; never sum transport deltas."""
+    result = dict(previous or {})
+    for item in items:
+        raw = item.get("value")
+        stamp = item["reported"]
+        if raw is None or not 0 <= now-stamp <= max_age:
+            continue
+        source = item["entity_id"]
+        old = result.get(source)
+        if old and stamp <= old["reported"]:
+            continue
+        result[source] = {"raw": raw, "reported": stamp,
+                          "resets": (old or {}).get("resets", 0) + int(bool(old and raw < old["raw"]))}
+    return result
+
+def compact_forecasts(rows, now):
+    """Retain future rows and exact winners for existing verification horizons."""
+    winners = {}
+    keep = set()
+    for i, row in enumerate(rows):
+        if row["valid"] >= now - 3600:
+            keep.add(i)
+            continue
+        lead = (row["valid"]-row["issued"])/3600
+        for horizon in (1,6,12,24,48):
+            distance = abs(lead-horizon)
+            if distance > .5:
+                continue
+            for key in ("temperature","humidity","wind_speed","gust_speed","precipitation"):
+                if key not in row:
+                    continue
+                group = (row["source"], row["valid"], horizon, key)
+                if group not in winners or distance < winners[group][0]:
+                    winners[group] = (distance, i)
+    keep.update(i for _,i in winners.values())
+    return [row for i,row in enumerate(rows) if i in keep]
