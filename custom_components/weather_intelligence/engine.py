@@ -286,3 +286,39 @@ def compact_forecasts(rows, now):
                     winners[group] = (distance, i)
     keep.update(i for _,i in winners.values())
     return [row for i,row in enumerate(rows) if i in keep]
+
+def shared_rain(reading, previous, streams, shared):
+    """Bridge only counters with a previously observed common raw value.
+    A lagging transport cannot lower the high-water mark."""
+    if not reading:
+        return None, previous
+    source = reading["entity_id"]
+    group = sorted(shared)
+    raw = reading["value"]
+    old = previous or {}
+    aligned = old.get("aligned_group") == group and len(group) >= 2
+    resets = {k: streams[k]["resets"] for k in group if k in streams}
+    if aligned and resets != old.get("group_resets"):
+        aligned = False
+    if aligned and source in group and old.get("source") in group:
+        high = old.get("high_water", old["raw"])
+        total = old["total"] + max(0., raw-high)
+        state = {**old, "source":source, "raw":raw, "reported":reading["reported"],
+                 "total":total, "high_water":max(high,raw),
+                 "synchronized_group":reading.get("synchronized_group")}
+        reason = "shared_high_water"
+    else:
+        result, state = continuous_rain(reading, previous)
+        state = dict(state)
+        total = result["value"]
+        state.pop("aligned_group", None)
+        state.pop("group_resets", None)
+        state.pop("high_water", None)
+        reason = "same_source" if old.get("source") == source else "rebase"
+    if reading.get("synchronized_group") == group and len(resets) == len(group) and not aligned:
+        state.update(aligned_group=group, group_resets=resets, high_water=raw)
+    return {**reading, "value":round(total,4), "raw_value":raw,
+            "counter_streams":streams, "counter_mode":reason,
+            "counter_aligned":bool(state.get("aligned_group")),
+            "counter_difference":round(max(streams[k]["raw"] for k in group)-min(streams[k]["raw"] for k in group),4)
+            if len(group)>=2 and all(k in streams for k in group) else None}, state
