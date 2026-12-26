@@ -107,3 +107,122 @@ def test_precipitation_interval_and_separate_scores():
     assert scores["a"]["precipitation_normalized"]["1"]["mae"] == 0
     assert scores["a"]["precipitation"]["1"]["mae"] == 2
     assert "precipitation_normalized" not in scores["b"]
+
+
+def rain_row(source, domain, start, amount, *, issued=None, **extra):
+    valid = start if domain == "met" else start + 3600
+    return {"source": source, "valid": valid,
+            "issued": start - 60 if issued is None else issued,
+            "precipitation": amount,
+            **engine.precipitation_interval(domain, valid, met_hourly=True), **extra}
+
+
+def test_verified_provider_hours_and_liquid_units():
+    payload = {"properties": {"timeseries": [
+        {"time": "1970-01-01T02:00:00+01:00", "data": {
+            "next_1_hours": {"details": {"precipitation_amount": 0}},
+            "next_6_hours": {"details": {"precipitation_amount": 4}},
+        }},
+        {"time": "1970-01-01T02:00:00Z", "data": {
+            "next_6_hours": {"details": {"precipitation_amount": 5}},
+        }},
+    ]}}
+    assert engine.met_hourly_amounts(payload) == {3600: 0}
+    assert engine.precipitation_interval("met", 3600, met_hourly=True) == {
+        "precipitation_interval_start": 3600, "precipitation_interval_end": 7200}
+    assert engine.precipitation_interval("pirateweather", 7200) == engine.precipitation_interval("shmu", 7200)
+    assert engine.precipitation_interval("pirateweather", 7210) == {}
+    pirate = [
+        {"time": 7200, "liquidAccumulation": 0.3, "precipAccumulation": 6, "precipType": "mixed"},
+        {"time": 10800, "precipAccumulation": 0.2, "precipType": "rain"},
+        {"time": 14400, "precipAccumulation": 5, "precipType": "snow"},
+        {"time": 18000, "precipIntensity": 4, "precipType": "rain"},
+    ]
+    assert engine.pirate_hourly_amounts(pirate, "si") == {7200: 3, 10800: 2}
+    assert engine.pirate_hourly_amounts([{"time": 7200, "liquidAccumulation": 0.5}], "us") == {7200: 12.7}
+
+
+def test_ensemble_aligns_all_four_and_archives_the_published_amount():
+    start = 3600
+    latest = {
+        "met": [rain_row("met", "met", start, 8, precipitation_normalized=1),
+                rain_row("met", "met", start + 3600, 20)],
+        "pw": [rain_row("pw", "pirateweather", start, 2)],
+        "om": [rain_row("om", "open_meteo", start, 3)],
+        "shmu": [rain_row("shmu", "shmu", start, 4)],
+        "unverified": [{"source": "unverified", "issued": 3540, "valid": 7200, "precipitation": 90}],
+    }
+    rows, diagnostics = engine.ensemble_forecasts(latest, {}, 3540, 3600)
+    adaptive = next(row for row in rows if row["source"] == "ensemble_adaptive" and row["valid"] == 7200)
+    assert adaptive["precipitation_normalized"] == 2.5
+    assert adaptive["precipitation_interval_start"] == 3600
+    assert diagnostics["precipitation"]["weights"] == dict.fromkeys(("met", "om", "pw", "shmu"), 0.25)
+    assert diagnostics["precipitation"]["adaptive_mode"] == "equal"
+    scores = engine.parameter_scores(rows, {"3600": {"precipitation": 2.5}})
+    assert scores["ensemble_adaptive"]["precipitation_normalized"]["1"]["mae"] == 0
+    assert scores["ensemble_adaptive"]["precipitation_normalized"]["1"]["miss_rate"] == 0
+    assert "precipitation" in adaptive  # Legacy same-timestamp ensemble retains its own series.
+
+
+def test_rain_weights_train_on_common_hours_and_penalize_misses_and_false_alarms():
+    wet, dry = range(5), range(5, 25)
+    perfect = {i: (0.25, 0.25) for i in wet} | {i: (0, 0) for i in dry}
+    misses = {i: (0, actual) for i, (_, actual) in perfect.items()}
+    false_alarms = {i: (0.25, actual) for i, (_, actual) in perfect.items()}
+    samples = {
+        "perfect": perfect | {100: (100, 1)},
+        "misses": misses,
+        "false_alarms": false_alarms,
+    }
+    names = tuple(samples)
+    weights, info = engine.precipitation_weights(names, samples)
+    assert info["trained"]
+    assert (info["common_samples"], info["wet_samples"], info["dry_samples"]) == (25, 5, 20)
+    assert info["provider_metrics"]["perfect"]["wet_mae_mm"] == 0
+    assert info["provider_metrics"]["misses"]["miss_rate"] == 1
+    assert info["provider_metrics"]["false_alarms"]["false_alarm_rate"] == 1
+    assert weights["perfect"] > weights["misses"] and weights["perfect"] > weights["false_alarms"]
+    start = 3600
+    latest = {name: [rain_row(name, "shmu", start, amount)]
+              for name, amount in zip(names, (4, 0, 0))}
+    rows, diagnostics = engine.ensemble_forecasts(latest, {}, 3540, 3600, {1: samples})
+    scores = {row["source"]: row["precipitation_normalized"] for row in rows
+              if "precipitation_normalized" in row}
+    assert scores["ensemble_adaptive"] == scores["ensemble_weighted"] == round(4 * weights["perfect"], 2)
+    assert scores["ensemble_equal"] == 1.33
+    assert diagnostics["precipitation"]["adaptive_mode"] == "weighted"
+
+
+def test_rain_weights_fall_back_with_disjoint_or_only_dry_training_hours():
+    first = {i: (0, 0) for i in range(25)}
+    second = {i: (0, 0) for i in range(25, 50)}
+    for samples, count in (({"a": first, "b": second}, 0), ({"a": first, "b": first}, 25)):
+        weights, info = engine.precipitation_weights(("a", "b"), samples)
+        assert weights == {"a": 0.5, "b": 0.5}
+        assert info["common_samples"] == count
+        assert not info["trained"]
+
+
+def test_normalized_and_legacy_scores_and_training_survive_compaction():
+    start = 18 * 3600
+    rows = [
+        rain_row(source, domain, start, amount, issued=start + offset)
+        for source, domain in (("met", "met"), ("pw", "pirateweather"))
+        for amount, offset in ((1.5, -1500), (1, -60), (0, 20), (3, 600))
+    ]
+    observations = {str(start): {"precipitation": 1}}
+    training = engine.precipitation_verification_samples(rows, observations, training=True)
+    assert training == {1: {"met": {start: (1, 1)}, "pw": {start: (1, 1)}}}
+    compact = engine.compact_forecasts(rows, start + 4 * 3600)
+    assert len(compact) < len(rows)
+    assert engine.parameter_scores(compact, observations) == engine.parameter_scores(rows, observations)
+    assert engine.precipitation_verification_samples(compact, observations, training=True) == training
+
+
+def test_rain_training_and_ensemble_scoring_exclude_forecasts_issued_during_the_target_hour():
+    start = 3600
+    latest = {"pw": [rain_row("pw", "pirateweather", start, 0.5, issued=start + 100)]}
+    rows, _ = engine.ensemble_forecasts(latest, {}, start + 100, 3600)
+    observations = {str(start): {"precipitation": 0.5}}
+    assert engine.precipitation_verification_samples(latest["pw"], observations, training=True) == {}
+    assert engine.parameter_scores(rows, observations) == {}

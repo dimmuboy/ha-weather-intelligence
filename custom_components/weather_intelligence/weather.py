@@ -1,7 +1,7 @@
 """Native weather entity with a conservative multi-provider hourly forecast."""
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from collections import Counter
-from .engine import blend_values
+from .engine import HOUR, blend_values
 from homeassistant.components.weather import WeatherEntity, WeatherEntityFeature
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.const import UnitOfTemperature, UnitOfPressure, UnitOfSpeed, UnitOfPrecipitationDepth
@@ -92,17 +92,18 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
 
     def _blend(self):
         now = dt_util.utcnow().timestamp()
+        max_age = max(3600, self.coordinator.options["forecast_interval"] * 120)
         groups = {}
         for source, rows in self.coordinator.latest_forecasts.items():
             for row in rows:
-                if row["valid"] <= now or now - row["issued"] > max(3600, self.coordinator.options["forecast_interval"] * 120):
+                if row["valid"] <= now or not 0 <= now - row["issued"] <= max_age:
                     continue
                 groups.setdefault(row["valid"], {})[source] = row
         result = []
         diagnostics = {}
         for valid, sources in sorted(groups.items()):
             item = {"datetime": datetime.fromtimestamp(valid, timezone.utc).isoformat()}
-            for key, output in (("temperature", "native_temperature"), ("humidity", "humidity"), ("wind_speed", "native_wind_speed"), ("gust_speed", "native_wind_gust_speed"), ("precipitation", "native_precipitation")):
+            for key, output in (("temperature", "native_temperature"), ("humidity", "humidity"), ("wind_speed", "native_wind_speed"), ("gust_speed", "native_wind_gust_speed")):
                 values = {}
                 for source, row in sources.items():
                     if key not in row:
@@ -110,7 +111,6 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
                     lead = (valid - row["issued"]) / 3600
                     horizon = str(min((1,6,12,24,48), key=lambda h: abs(h-lead)))
                     score = self.coordinator.parameter_scores.get(source, {}).get(key, {}).get(horizon, {})
-                    # Until all providers have comparable evidence, use equal weights.
                     values[source] = (row[key], score)
                 if values:
                     item[output], details = blend_values(values, key)
@@ -120,18 +120,19 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
             if conditions:
                 item["condition"] = Counter(conditions).most_common(1)[0][0]
             result.append(item)
-        # Publish exactly the archived corrected snapshot, not a hindsight recomputation.
-        snapshot = {r["valid"]: r for r in self.coordinator.ensemble_rows
-                    if r["source"] == "ensemble_adaptive" and r["valid"] > now
-                    and now-r["issued"] <= max(3600, self.coordinator.options["forecast_interval"]*120)}
-        for item in result:
-            row = snapshot.get(datetime.fromisoformat(item["datetime"]).timestamp())
-            if row:
-                for key, field in (("temperature","native_temperature"),("humidity","humidity"),
-                                   ("wind_speed","native_wind_speed"),("gust_speed","native_wind_gust_speed"),
-                                   ("precipitation","native_precipitation")):
-                    if key in row:
-                        item[field] = row[key]
+        # Publish the same values that were archived at forecast issuance.
+        by_time = {datetime.fromisoformat(item["datetime"]).timestamp(): item for item in result}
+        for row in self.coordinator.ensemble_rows:
+            valid = row["valid"]
+            if row["source"] != "ensemble_adaptive" or valid <= now or not 0 <= now - row["issued"] <= max_age:
+                continue
+            item = by_time.setdefault(valid, {"datetime": datetime.fromtimestamp(valid, timezone.utc).isoformat()})
+            for key, field in (("temperature", "native_temperature"), ("humidity", "humidity"),
+                               ("wind_speed", "native_wind_speed"), ("gust_speed", "native_wind_gust_speed"),
+                               ("precipitation_normalized", "native_precipitation")):
+                if key in row:
+                    item[field] = row[key]
+        result = [by_time[valid] for valid in sorted(by_time)]
         return result, diagnostics
 
     async def async_forecast_hourly(self):
@@ -139,10 +140,16 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
 
     async def async_forecast_daily(self):
         groups = {}
+        rain_by_day = {}
         for row in await self.async_forecast_hourly():
-            stamp = dt_util.as_local(datetime.fromisoformat(row["datetime"]))
-            groups.setdefault(stamp.date(), []).append(row)
+            end = datetime.fromisoformat(row["datetime"])
+            if any(key not in ("datetime", "native_precipitation") for key in row):
+                groups.setdefault(dt_util.as_local(end).date(), []).append(row)
+            if "native_precipitation" in row:
+                start = end - timedelta(seconds=HOUR)
+                rain_by_day.setdefault(dt_util.as_local(start).date(), {})[start] = row["native_precipitation"]
         result = []
+        zone = dt_util.get_default_time_zone()
         for day, rows in sorted(groups.items()):
             # Never present a partial day as a complete daily forecast.
             if len(rows) < 23:
@@ -155,7 +162,14 @@ class IntelligenceWeather(CoordinatorEntity, WeatherEntity):
             conditions = [r["condition"] for r in rows if r.get("condition") not in (None, "clear-night")]
             if conditions:
                 item["condition"] = Counter(conditions).most_common(1)[0][0]
-            for key, reducer in (("native_precipitation", sum), ("native_wind_gust_speed", max),
+            start = datetime.combine(day, time.min, tzinfo=zone).astimezone(timezone.utc)
+            end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
+            amounts = rain_by_day.get(day, {})
+            hours = (end - start) // timedelta(seconds=HOUR)
+            expected = {start + timedelta(hours=hour) for hour in range(hours)}
+            if amounts.keys() == expected:
+                item["native_precipitation"] = round(sum(amounts.values()), 2)
+            for key, reducer in (("native_wind_gust_speed", max),
                                  ("native_wind_speed", max), ("humidity", lambda v: sum(v)/len(v))):
                 values = [r[key] for r in rows if key in r]
                 if len(values) == len(rows):

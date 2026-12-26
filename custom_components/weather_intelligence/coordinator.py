@@ -14,7 +14,10 @@ from .radar_client import fetch_radar
 from .nowcast import analyze
 from .hybrid import hybrid_nowcast
 from .verification import verify
-from .engine import precipitation_interval, ensemble_forecasts, counter_streams, compact_forecasts, shared_rain
+from .engine import (
+    compact_forecasts, counter_streams, ensemble_forecasts, met_hourly_amounts,
+    pirate_hourly_amounts, precipitation_interval, precipitation_verification_samples, shared_rain,
+)
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
 _LOGGER = logging.getLogger(__name__)
@@ -32,6 +35,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
         self.ensemble_diagnostics = {}
         self.scores = {}
         self.parameter_scores = {}
+        self.precipitation_samples = {}
         self.last_score = 0
         self.provider_status = {}
         self._unsub = None
@@ -58,6 +62,25 @@ class WeatherCoordinator(DataUpdateCoordinator):
         saved = await self.store.async_load()
         if saved:
             self.archive = saved
+
+    def _provider_hourly_amounts(self, domain, config_entry):
+        """Use cached source data where the HA forecast loses precipitation metadata."""
+        if config_entry is None:
+            return {}
+        if domain == "met":
+            coordinator = getattr(config_entry, "runtime_data", None)
+            weather = getattr(coordinator, "data", None)
+            client = getattr(weather, "_weather_data", None)
+            return met_hourly_amounts(getattr(client, "data", None))
+        if domain == "pirateweather":
+            entry_data = self.hass.data.get(domain, {}).get(config_entry.entry_id, {})
+            coordinator = entry_data.get("weather_coordinator")
+            forecast = getattr(coordinator, "data", None)
+            hourly = getattr(forecast, "hourly", None)
+            block = hourly() if callable(hourly) else None
+            rows = (getattr(row, "d", None) for row in (getattr(block, "data", None) or ()))
+            return pirate_hourly_amounts(rows, getattr(coordinator, "requested_units", None))
+        return {}
 
     def readings(self, now):
         result = {}
@@ -303,27 +326,38 @@ class WeatherCoordinator(DataUpdateCoordinator):
                             "weather", "get_forecasts", {"type": "hourly", "entity_id": entity_id},
                             blocking=True, return_response=True)
                     state = self.hass.states.get(entity_id)
-                    unit = state.attributes.get("temperature_unit") if state else None
                     registry_entry = er.async_get(self.hass).async_get(entity_id)
                     config_entry = self.hass.config_entries.async_get_entry(registry_entry.config_entry_id) if registry_entry and registry_entry.config_entry_id else None
-                    domain = config_entry.domain if config_entry else None
+                    domain = config_entry.domain if config_entry else getattr(registry_entry, "platform", None)
+                    amounts = self._provider_hourly_amounts(domain, config_entry)
+                    normalized_count = 0
                     count = 0
                     latest = []
                     issued = dt_util.utcnow().timestamp()
                     for row in (response or {}).get(entity_id, {}).get("forecast", []):
                         valid = dt_util.parse_datetime(row.get("datetime", ""))
                         values = forecast_values(row, state.attributes if state else {})
-                        if valid and values and 0 < valid.timestamp()-issued <= 48*3600:
-                            sample = {"source": entity_id, "issued": issued, "valid": valid.timestamp(), **values}
-                            if "precipitation" in sample:
-                                sample.update(precipitation_interval(domain, sample["valid"]))
+                        if valid and valid.tzinfo and 0 < valid.timestamp()-issued <= 48*3600:
+                            stamp = valid.timestamp()
+                            amount = (amounts.get(stamp) if domain in ("met", "pirateweather")
+                                      else values.get("precipitation"))
+                            interval = precipitation_interval(domain, stamp, met_hourly=amount is not None)
+                            if not values and (amount is None or not interval):
+                                continue
+                            sample = {"source": entity_id, "issued": issued, "valid": stamp, **values}
+                            if amount is not None and interval:
+                                sample.update(interval, precipitation_normalized=amount)
+                                normalized_count += 1
                             self.archive["forecasts"].append(sample)
                             latest.append({**sample, "condition": row.get("condition")})
                             count += 1
                             self.archive_dirty = True
                     if not count:
                         raise ValueError("No usable future forecast samples")
-                    self.provider_status[entity_id] = {"samples": count, "fetched": issued}
+                    self.provider_status[entity_id] = {
+                        "samples": count, "fetched": issued, "integration": domain,
+                        "normalized_precipitation_samples": normalized_count,
+                    }
                     self.last_fetch[entity_id] = issued
                     self.latest_forecasts[entity_id] = latest
                 except Exception:
@@ -334,7 +368,7 @@ class WeatherCoordinator(DataUpdateCoordinator):
             issued = dt_util.utcnow().timestamp()
             rows, diagnostics = await self.hass.async_add_executor_job(
                 ensemble_forecasts, dict(self.latest_forecasts), dict(self.parameter_scores),
-                issued, max(3600, self.options["forecast_interval"]*120))
+                issued, max(3600, self.options["forecast_interval"]*120), self.precipitation_samples)
             self.ensemble_rows = rows
             self.ensemble_diagnostics = diagnostics
             self.archive["forecasts"].extend(rows)
@@ -379,7 +413,11 @@ class WeatherCoordinator(DataUpdateCoordinator):
         score_started = perf_counter()
         if now - self.last_score >= 3600:
             self.scores = await self.hass.async_add_executor_job(temperature_scores, [r for r in self.archive["forecasts"] if "temperature" in r], dict(self.archive["observations"]))
-            self.parameter_scores = await self.hass.async_add_executor_job(parameter_scores, list(self.archive["forecasts"]), dict(self.archive.get("parameter_observations", {})))
+            forecasts = list(self.archive["forecasts"])
+            observations = dict(self.archive.get("parameter_observations", {}))
+            self.parameter_scores = await self.hass.async_add_executor_job(parameter_scores, forecasts, observations)
+            self.precipitation_samples = await self.hass.async_add_executor_job(
+                lambda: precipitation_verification_samples(forecasts, observations, training=True))
             self.last_score = now
         score_ms = (perf_counter()-score_started)*1000
         if now - self.last_metrics >= 300:

@@ -1,6 +1,12 @@
-"""Pure helpers for source selection and temperature verification."""
+"""Pure helpers for source selection, blending and forecast verification."""
 from datetime import datetime
 import math
+
+HOUR = 3600
+HORIZONS = (1, 6, 12, 24, 48)
+RAIN_THRESHOLD = 0.1
+MIN_RAIN_SAMPLES = 20
+MIN_WET_DRY_SAMPLES = 5
 
 def number(value):
     try:
@@ -169,13 +175,14 @@ def parameter_scores(forecasts, observations):
                   if isinstance(v, dict) and parameter in v}
         for source, scores in temperature_scores(rows, actual).items():
             result.setdefault(source, {})[parameter] = scores
-    normalized = [{**r, "valid": r["precipitation_interval_end"], "temperature": r["precipitation"]}
-                  for r in forecasts if "precipitation_interval_end" in r and "precipitation" in r
-                  and r["precipitation_interval_end"] - r["precipitation_interval_start"] == 3600]
-    actual = {str(int(k)+3600): v["precipitation"] for k,v in observations.items()
-              if isinstance(v, dict) and "precipitation" in v}
-    for source, scores in temperature_scores(normalized, actual).items():
-        result.setdefault(source, {})["precipitation_normalized"] = scores
+    for horizon, sources in precipitation_verification_samples(forecasts, observations).items():
+        for source, samples in sources.items():
+            pairs = list(samples.values())
+            errors = [predicted - actual for predicted, actual in pairs]
+            score = {"mae": round(sum(map(abs, errors)) / len(errors), 3),
+                     "bias": round(sum(errors) / len(errors), 3), "samples": len(errors),
+                     **precipitation_skill(pairs)}
+            result.setdefault(source, {}).setdefault("precipitation_normalized", {})[str(horizon)] = score
     return result
 
 def hourly_rain(previous, current):
@@ -209,7 +216,7 @@ def blend_values(values, parameter):
 
 ENSEMBLE_SOURCES = ("ensemble_equal", "ensemble_weighted", "ensemble_corrected", "ensemble_adaptive")
 
-def ensemble_forecasts(latest, scores, now, max_age):
+def ensemble_forecasts(latest, scores, now, max_age, rain_samples=None):
     """Build simultaneous forecasts without using future observations."""
     groups = {}
     for source, rows in latest.items():
@@ -251,9 +258,18 @@ def ensemble_forecasts(latest, scores, now, max_age):
             use_correction = (key == "temperature" and details["trained"] and a.get("samples", 0) >= 30
                               and a.get("samples") == b.get("samples") and b["mae"] < a["mae"] * 0.95)
             variants["ensemble_adaptive"][key] = variants["ensemble_corrected"][key] if use_correction else weighted
-            if not output:
+            if not output and key != "precipitation":
                 diagnostics[key] = {**details, "bias_corrections": corrections, "adaptive_mode": "corrected" if use_correction else "weighted"}
         output.extend(r for r in variants.values() if len(r)>3)
+    # Keep the original archive fields for the legacy verification series.
+    # Normalized precipitation is added independently of the instant parameters.
+    by_key = {(row["source"], row["valid"]): row for row in output}
+    for row in precipitation_ensembles(latest, rain_samples or {}, now, max_age, diagnostics):
+        key = (row["source"], row["valid"])
+        if key in by_key:
+            by_key[key].update(row)
+        else:
+            output.append(row)
     return output, diagnostics
 
 def counter_streams(items, previous, now, max_age):
@@ -280,12 +296,25 @@ def compact_forecasts(rows, now):
         if row["valid"] >= now - 3600:
             keep.add(i)
             continue
+        interval = normalized_precipitation(row)
+        if interval is not None:
+            start, end, _ = interval
+            if end >= now - HOUR:
+                keep.add(i)
+            lead = (end - row["issued"]) / HOUR
+            for horizon in HORIZONS:
+                distance = abs(lead - horizon)
+                if distance > 0.5:
+                    continue
+                group = (row["source"], end, horizon, "normalized", row["issued"] <= start)
+                if group not in winners or distance < winners[group][0]:
+                    winners[group] = (distance, i)
         lead = (row["valid"]-row["issued"])/3600
         for horizon in (1,6,12,24,48):
             distance = abs(lead-horizon)
             if distance > .5:
                 continue
-            for key in ("temperature","humidity","wind_speed","gust_speed","precipitation","precipitation_interval_end"):
+            for key in ("temperature","humidity","wind_speed","gust_speed","precipitation"):
                 if key not in row:
                     continue
                 group = (row["source"], row["valid"], horizon, key)
@@ -330,9 +359,174 @@ def shared_rain(reading, previous, streams, shared):
             "counter_difference":round(max(streams[k]["raw"] for k in group)-min(streams[k]["raw"] for k in group),4)
             if len(group)>=2 and all(k in streams for k in group) else None}, state
 
-def precipitation_interval(domain, valid):
-    """Only explicitly supported hourly accumulation conventions."""
-    if domain in ("shmu", "open_meteo"):
-        return {"precipitation_interval_start": valid-3600,
-                "precipitation_interval_end": valid}
-    return {}
+def precipitation_interval(domain, valid, *, met_hourly=False):
+    """Describe verified hour boundaries in UTC seconds."""
+    if valid % HOUR:
+        return {}
+    if domain in ("shmu", "open_meteo", "pirateweather"):
+        start, end = valid - HOUR, valid
+    elif domain == "met" and met_hourly:
+        start, end = valid, valid + HOUR
+    else:
+        return {}
+    return {"precipitation_interval_start": start, "precipitation_interval_end": end}
+
+
+def met_hourly_amounts(payload):
+    """Read only explicitly hourly amounts from the cached Locationforecast data."""
+    amounts = {}
+    if not isinstance(payload, dict):
+        return amounts
+    for row in payload.get("properties", {}).get("timeseries", ()):
+        timestamp = row.get("time")
+        if not isinstance(timestamp, str):
+            continue
+        try:
+            valid = datetime.fromisoformat(timestamp)
+        except ValueError:
+            continue
+        if valid.tzinfo is None:
+            continue
+        value = number(row.get("data", {}).get("next_1_hours", {}).get("details", {})
+                       .get("precipitation_amount"))
+        if value is not None and value >= 0:
+            amounts[valid.timestamp()] = value
+    return amounts
+
+
+def pirate_hourly_amounts(rows, units):
+    """Convert the API liquid accumulation (cm or in) to millimetres."""
+    scale = {"us": 25.4, "si": 10, "ca": 10, "uk": 10, "uk2": 10}.get(units)
+    if scale is None:
+        return {}
+    amounts = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        valid = number(row.get("time"))
+        amount = number(row.get("liquidAccumulation"))
+        # Older API responses may expose only the total. Use it only when
+        # the source identifies all the precipitation as liquid.
+        if amount is None and row.get("precipType") in ("rain", "none"):
+            amount = number(row.get("precipAccumulation"))
+        if valid is not None and amount is not None and amount >= 0:
+            amounts[valid] = amount * scale
+    return amounts
+
+
+def normalized_precipitation(row):
+    """Read an hourly amount from the current or Alpha.27 archive format."""
+    start = row.get("precipitation_interval_start")
+    end = row.get("precipitation_interval_end")
+    amount = row.get("precipitation_normalized", row.get("precipitation"))
+    if start is None or end is None or end - start != HOUR or start % HOUR:
+        return None
+    if amount is None:
+        return None
+    return start, end, amount
+
+
+def precipitation_verification_samples(forecasts, observations, *, training=False):
+    """Select one forecast per source, target hour and lead."""
+    selected = {}
+    for row in forecasts:
+        ensemble = row["source"] in ENSEMBLE_SOURCES
+        if training and ensemble:
+            continue
+        interval = normalized_precipitation(row)
+        if interval is None:
+            continue
+        start, end, amount = interval
+        observation = observations.get(str(int(start)))
+        actual = observation.get("precipitation") if isinstance(observation, dict) else None
+        if actual is None or ((training or ensemble) and row["issued"] > start):
+            continue
+        lead = (end - row["issued"]) / HOUR
+        horizon = min(HORIZONS, key=lambda h: abs(h - lead))
+        distance = abs(horizon - lead)
+        if distance > 0.5:
+            continue
+        key = (horizon, row["source"], start)
+        if key not in selected or distance < selected[key][0]:
+            selected[key] = (distance, amount, actual)
+    samples = {}
+    for (horizon, source, start), (_, amount, actual) in selected.items():
+        samples.setdefault(horizon, {}).setdefault(source, {})[start] = (amount, actual)
+    return samples
+
+
+def precipitation_skill(pairs):
+    """Measure wet-hour amount error and occurrence errors by observed class."""
+    wet = [(predicted, actual) for predicted, actual in pairs if actual >= RAIN_THRESHOLD]
+    dry = [predicted for predicted, actual in pairs if actual < RAIN_THRESHOLD]
+    return {
+        "wet_samples": len(wet),
+        "dry_samples": len(dry),
+        "wet_mae_mm": sum(abs(predicted - actual) for predicted, actual in wet) / len(wet) if wet else None,
+        "miss_rate": sum(predicted < RAIN_THRESHOLD for predicted, _ in wet) / len(wet) if wet else None,
+        "false_alarm_rate": sum(predicted >= RAIN_THRESHOLD for predicted in dry) / len(dry) if dry else None,
+    }
+
+
+def precipitation_weights(sources, samples):
+    """Learn on the intersection of observed hours for the active providers."""
+    sample_sets = {source: samples.get(source, {}) for source in sources}
+    common = sorted(set.intersection(*(set(rows) for rows in sample_sets.values())))
+    wet = [hour for hour in common if sample_sets[sources[0]][hour][1] >= RAIN_THRESHOLD]
+    dry = [hour for hour in common if sample_sets[sources[0]][hour][1] < RAIN_THRESHOLD]
+    trained = (len(sources) >= 2 and len(common) >= MIN_RAIN_SAMPLES
+               and min(len(wet), len(dry)) >= MIN_WET_DRY_SAMPLES)
+    weights = dict.fromkeys(sources, 1 / len(sources))
+    metrics = {}
+    if trained:
+        skill = {}
+        for source, rows in sample_sets.items():
+            metrics[source] = precipitation_skill([rows[hour] for hour in common])
+            wet_mae = metrics[source]["wet_mae_mm"]
+            misses = metrics[source]["miss_rate"]
+            false_alarms = metrics[source]["false_alarm_rate"]
+            # Balance occurrence errors across wet and dry hours. A 100%
+            # combined error contributes the same penalty as 1 mm wet MAE.
+            loss = 0.2 + wet_mae + misses + false_alarms
+            skill[source] = 1 / loss
+        total = sum(skill.values())
+        weights = {source: score / total for source, score in skill.items()}
+    return weights, {"common_samples": len(common), "wet_samples": len(wet),
+                     "dry_samples": len(dry), "trained": trained, "provider_metrics": metrics}
+
+
+def precipitation_ensembles(latest, samples, now, max_age, diagnostics):
+    """Blend and archive amounts for identical hours, using the interval end as valid."""
+    groups = {}
+    for source, rows in latest.items():
+        for row in rows:
+            if not 0 <= now - row["issued"] <= max_age:
+                continue
+            interval = normalized_precipitation(row)
+            if interval is None:
+                continue
+            start, end, amount = interval
+            if end > now:
+                groups.setdefault(end, {})[source] = amount
+    weights_by_group = {}
+    for end, amounts in sorted(groups.items()):
+        sources = tuple(sorted(amounts))
+        horizon = min(HORIZONS, key=lambda h: abs(h - (end - now) / HOUR))
+        key = (horizon, sources)
+        if key not in weights_by_group:
+            weights_by_group[key] = precipitation_weights(sources, samples.get(horizon, {}))
+        weights, evidence = weights_by_group[key]
+        equal = round(sum(amounts.values()) / len(sources), 2)
+        adaptive = round(sum(amounts[source] * weights[source] for source in sources), 2)
+        diagnostics.setdefault("precipitation", {
+            **evidence, "adaptive_mode": "weighted" if evidence["trained"] else "equal",
+            "horizon_hours": horizon, "rain_threshold_mm": RAIN_THRESHOLD,
+            "precipitation_interval_start": end - HOUR, "precipitation_interval_end": end,
+            "weights": {source: round(weight, 4) for source, weight in weights.items()},
+            "sources": len(sources), "spread": round(max(amounts.values()) - min(amounts.values()), 3),
+        })
+        for source, amount in (("ensemble_equal", equal), ("ensemble_weighted", adaptive),
+                               ("ensemble_adaptive", adaptive)):
+            yield {"source": source, "issued": now, "valid": end,
+                   "precipitation_interval_start": end - HOUR, "precipitation_interval_end": end,
+                   "precipitation_normalized": amount}
