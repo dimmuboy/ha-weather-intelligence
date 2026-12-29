@@ -22,6 +22,8 @@ Install Bubble Card separately as a prerequisite. Weather Intelligence automatic
 type: custom:weather-intelligence-card
 ```
 
+The hourly precipitation panel shows the forecast interval, estimated amount, and station rate or icing flag. Expand calibration to see shared wet and dry hours and the current provider weights. Set `show_precipitation: false` to hide the panel, or override its station entities with `rain_total_entity` and `rain_rate_entity`.
+
 Optional keys: `temperature_entity`, `humidity_entity`, `wind_entity`, `pressure_entity`, `warning_entity`, `show_warnings`, `accuracy_entities` (list), `name`, and `bubble_options` (passed to the primary Bubble Card). Override entity IDs if HA assigns different names. The card wraps actual Bubble Card elements; it is not a Bubble Card Module Store module. If automatic frontend loading is delayed or unavailable, add `/weather_intelligence/weather-intelligence-card.js` as a JavaScript module resource manually. Frontend runtime compatibility still requires live testing.
 
 ## Hourly precipitation

@@ -15,6 +15,7 @@ class WeatherIntelligenceCard extends HTMLElement {
     this._hass = hass;
     for (const card of this._cards) card.hass = hass;
     this._updateNowcast();
+    this._updatePrecipitation();
     this._updateEnvironment();
     if (this._config && !this._cards.length && !this._building) this._build();
   }
@@ -53,6 +54,55 @@ class WeatherIntelligenceCard extends HTMLElement {
       (n.nearest_echo_km == null ? "" : " · nearest precipitation " + n.nearest_echo_km + " km") +
       " · radar " + Math.round(age) + " min old";
   }
+  _updatePrecipitation() {
+    if (!this._precipitation || !this._hass) return;
+    const {states, locale, config} = this._hass;
+    const weather = states[this._config.weather_entity || "weather.weather_intelligence"];
+    const blend = weather?.attributes?.next_hour_blend?.precipitation;
+    const nowcast = weather?.attributes?.hybrid_nowcast;
+    const counter = states[this._config.rain_total_entity || "sensor.weather_intelligence_rain_total"];
+    const rate = states[this._config.rain_rate_entity || "sensor.weather_intelligence_rain_rate"];
+    const language = locale?.language || "en";
+    const slovak = language.toLowerCase().split("-")[0] === "sk";
+    const label = (en, sk) => slovak ? sk : en;
+    const amount = new Intl.NumberFormat(language, {maximumFractionDigits: 2});
+    const percent = new Intl.NumberFormat(language, {style: "percent", maximumFractionDigits: 1});
+    const time = new Intl.DateTimeFormat(language, {
+      hour: "2-digit", minute: "2-digit", timeZone: config?.time_zone || undefined
+    });
+    const {title, forecast, station, summary, progress, weights} = this._precipitation;
+    title.textContent = label("Hourly precipitation", "Hodinové zrážky");
+    const start = blend?.precipitation_interval_start;
+    const end = blend?.precipitation_interval_end;
+    const currentInterval = weather?.state !== "unavailable" && Number.isFinite(start)
+      && Number.isFinite(end) && end * 1000 > Date.now();
+    const forecastAmount = nowcast?.model_valid === end ? nowcast?.model_precipitation_mm : null;
+    forecast.textContent = currentInterval
+      ? `${time.format(start * 1000)}–${time.format(end * 1000)} · ${Number.isFinite(forecastAmount)
+        ? `${amount.format(forecastAmount)} mm` : label("Amount unavailable", "Úhrn nedostupný")}`
+      : label("Hourly forecast unavailable", "Hodinová predpoveď nedostupná");
+    const icing = [counter, rate].some(sensor => sensor?.attributes?.quality === "possible_icing");
+    const measured = nowcast?.rain_rate_mm_h;
+    station.textContent = icing
+      ? label("Possible gauge icing · excluded from training", "Možné namŕzanie zrážkomera · mimo tréningu")
+      : Number.isFinite(measured)
+        ? label("Station", "Stanica") + ` · ${amount.format(measured)} mm/h`
+        : label("Station rate unavailable", "Intenzita na stanici nedostupná");
+    station.classList.toggle("icing", icing);
+    progress.textContent = blend
+      ? label(
+        `${blend.common_samples ?? 0}/20 shared hours · ${blend.wet_samples ?? 0}/5 wet · ${blend.dry_samples ?? 0}/5 dry`,
+        `${blend.common_samples ?? 0}/20 spoločných hodín · ${blend.wet_samples ?? 0}/5 mokrých · ${blend.dry_samples ?? 0}/5 suchých`
+      )
+      : label("Training data unavailable", "Údaje o tréningu nedostupné");
+    summary.textContent = blend?.trained
+      ? label("Adaptive weights", "Adaptívne váhy")
+      : label("Calibration and source weights", "Kalibrácia a váhy zdrojov");
+    const entries = currentInterval ? Object.entries(blend?.weights || {}) : [];
+    weights.textContent = entries.map(([entity, weight]) =>
+      `${states[entity]?.attributes?.friendly_name || entity} · ${percent.format(weight)}`
+    ).join("  •  ");
+  }
   _updateEnvironment() {
     if (!this._environment || !this._hass) return;
     const states = this._hass.states;
@@ -78,7 +128,19 @@ class WeatherIntelligenceCard extends HTMLElement {
     root.replaceChildren();
     this._cards = [];
     const style = document.createElement("style");
-    style.textContent = ":host{display:block}.stack{display:flex;flex-direction:column;gap:8px} .message{padding:12px;color:var(--secondary-text-color)}";
+    style.textContent = `
+      :host { display: block; }
+      .stack { display: flex; flex-direction: column; gap: 8px; }
+      .message { padding: 12px; color: var(--secondary-text-color); }
+      .precipitation { display: grid; gap: 6px; padding: 12px; }
+      .precipitation-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+      .precipitation-heading span { font-variant-numeric: tabular-nums; }
+      .precipitation-details { color: var(--secondary-text-color); }
+      .precipitation-details summary { cursor: pointer; margin-top: 6px; }
+      .precipitation-details div { margin-top: 4px; }
+      .weights:empty { display: none; }
+      .icing { color: var(--warning-color, var(--primary-text-color)); }
+    `;
     root.append(style);
     const stack = document.createElement("div");
     stack.className = "stack";
@@ -147,6 +209,28 @@ class WeatherIntelligenceCard extends HTMLElement {
         this._modelcast.className = "message";
         stack.append(this._modelcast);
         this._updateNowcast();
+      }
+      this._precipitation = null;
+      if (config.show_precipitation !== false) {
+        const panel = document.createElement("ha-card");
+        panel.className = "precipitation";
+        const heading = document.createElement("div");
+        heading.className = "precipitation-heading";
+        const title = document.createElement("strong");
+        const forecast = document.createElement("span");
+        heading.append(title, forecast);
+        const station = document.createElement("div");
+        const details = document.createElement("details");
+        details.className = "precipitation-details";
+        const summary = document.createElement("summary");
+        const progress = document.createElement("div");
+        const weights = document.createElement("div");
+        weights.className = "weights";
+        details.append(summary, progress, weights);
+        panel.append(heading, station, details);
+        stack.append(panel);
+        this._precipitation = {title, forecast, station, summary, progress, weights};
+        this._updatePrecipitation();
       }
       this._environment = null;
       if (config.show_environment !== false) {
