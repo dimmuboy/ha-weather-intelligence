@@ -9,15 +9,47 @@ class WeatherIntelligenceCard extends HTMLElement {
   static getStubConfig() { return {}; }
   setConfig(config) {
     this._config = {...config};
+    this._subscribeHourlyForecast();
     this._build();
   }
   set hass(hass) {
     this._hass = hass;
+    this._subscribeHourlyForecast();
     for (const card of this._cards) card.hass = hass;
     this._updateNowcast();
     this._updatePrecipitation();
     this._updateEnvironment();
     if (this._config && !this._cards.length && !this._building) this._build();
+  }
+  connectedCallback() {
+    this._subscribeHourlyForecast();
+  }
+  disconnectedCallback() {
+    this._stopHourlyForecast();
+  }
+  _stopHourlyForecast() {
+    const subscription = this._hourlySubscription;
+    this._hourlySubscription = null;
+    this._hourlyForecast = [];
+    if (subscription) subscription.promise.then(unsubscribe => unsubscribe()).catch(() => {});
+  }
+  _subscribeHourlyForecast() {
+    const connection = this._hass?.connection;
+    const entity = this._config?.weather_entity || "weather.weather_intelligence";
+    if (!this.isConnected || !connection || !this._config || this._config.show_precipitation === false) {
+      this._stopHourlyForecast();
+      return;
+    }
+    if (this._hourlySubscription?.connection === connection && this._hourlySubscription.entity === entity) return;
+    this._stopHourlyForecast();
+    const subscription = {connection, entity};
+    this._hourlySubscription = subscription;
+    subscription.promise = connection.subscribeMessage(({forecast}) => {
+      if (this._hourlySubscription !== subscription) return;
+      this._hourlyForecast = forecast || [];
+      this._updatePrecipitation();
+    }, {type: "weather/subscribe_forecast", entity_id: entity, forecast_type: "hourly"});
+    subscription.promise.catch(() => {});
   }
   _updateNowcast() {
     if (!this._nowcast) return;
@@ -72,14 +104,14 @@ class WeatherIntelligenceCard extends HTMLElement {
     });
     const {title, forecast, station, summary, progress, weights} = this._precipitation;
     title.textContent = label("Hourly precipitation", "Hodinové zrážky");
-    const start = blend?.precipitation_interval_start;
-    const end = blend?.precipitation_interval_end;
-    const currentInterval = weather?.state !== "unavailable" && Number.isFinite(start)
-      && Number.isFinite(end) && end * 1000 > Date.now();
-    const forecastAmount = nowcast?.model_valid === end ? nowcast?.model_precipitation_mm : null;
-    forecast.textContent = currentInterval
-      ? `${time.format(start * 1000)}–${time.format(end * 1000)} · ${Number.isFinite(forecastAmount)
-        ? `${amount.format(forecastAmount)} mm` : label("Amount unavailable", "Úhrn nedostupný")}`
+    const now = Date.now();
+    const firstHour = (this._hourlyForecast || []).find(row =>
+      Number.isFinite(row.precipitation) && Date.parse(row.datetime) > now
+    );
+    const end = Date.parse(firstHour?.datetime);
+    const unit = weather?.attributes?.precipitation_unit || "mm";
+    forecast.textContent = firstHour && weather?.state !== "unavailable"
+      ? `${time.format(end - 3600000)}–${time.format(end)} · ${amount.format(firstHour.precipitation)} ${unit}`
       : label("Hourly forecast unavailable", "Hodinová predpoveď nedostupná");
     const icing = [counter, rate].some(sensor => sensor?.attributes?.quality === "possible_icing");
     const measured = nowcast?.rain_rate_mm_h;
@@ -98,10 +130,14 @@ class WeatherIntelligenceCard extends HTMLElement {
     summary.textContent = blend?.trained
       ? label("Adaptive weights", "Adaptívne váhy")
       : label("Calibration and source weights", "Kalibrácia a váhy zdrojov");
-    const entries = currentInterval ? Object.entries(blend?.weights || {}) : [];
-    weights.textContent = entries.map(([entity, weight]) =>
+    const entries = Object.entries(blend?.weights || {});
+    const weightLabels = entries.map(([entity, weight]) =>
       `${states[entity]?.attributes?.friendly_name || entity} · ${percent.format(weight)}`
     ).join("  •  ");
+    const isCurrentBlend = blend?.precipitation_interval_end * 1000 === end;
+    weights.textContent = weightLabels && !isCurrentBlend
+      ? label("Last calculated weights", "Posledné vypočítané váhy") + " · " + weightLabels
+      : weightLabels;
   }
   _updateEnvironment() {
     if (!this._environment || !this._hass) return;
