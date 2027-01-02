@@ -8,6 +8,31 @@ def test_freshness():
     assert engine.freshest([{"value": 2, "reported": 10}, {"value": 3, "reported": 20}], 25, 20)["value"] == 3
     assert engine.freshest([{"value": 2, "reported": 10}], 40, 20) is None
 
+
+def test_hourly_rain_records_zero_from_a_live_station_with_unchanged_counter():
+    reading = {
+        "entity_id": "rain_a", "raw_value": 10.1, "freshness": "device_activity",
+        "device_reported": 3750, "counter_streams": {"rain_a": {"resets": 0}, "rain_b": {"resets": 0}},
+        "synchronized_group": ["rain_a", "rain_b"],
+    }
+    previous = engine.rain_hour_boundary(reading, 3780)
+    current = engine.rain_hour_boundary({**reading, "device_reported": 7350}, 7380)
+    assert engine.hourly_rain(previous, current) == 0
+    assert engine.hourly_rain(previous, {**current, "raw": 10.2}) is None
+    assert engine.hourly_rain(previous, {**current, "resets": 1}) is None
+    assert engine.hourly_rain(previous, {**current, "bucket": 10800}) is None
+    assert engine.hourly_rain(previous, {**current, "source": "rain_b"}) == 0
+    assert engine.hourly_rain(previous, {**current, "source": "unrelated"}) is None
+    assert engine.rain_hour_boundary(reading, 7380) is None
+    assert engine.rain_hour_boundary({**reading, "quality": "possible_icing"}, 3780) is None
+
+
+def test_hourly_rain_still_records_wet_hours_from_adjacent_direct_reports():
+    previous_alpha = {"bucket": 3600, "source": "rain_a", "raw": 10.1}
+    current = {"bucket": 7200, "source": "rain_a", "raw": 10.5, "freshness": "direct", "resets": 0}
+    assert engine.hourly_rain(previous_alpha, current) == 0.4
+    assert engine.hourly_rain(previous_alpha, {**current, "raw": 9.0}) is None
+
 def test_units():
     assert engine.normalize(36, "km/h", "m/s") == 10
     assert engine.normalize("unavailable", "°C", "°C") is None

@@ -16,7 +16,7 @@ from .hybrid import hybrid_nowcast
 from .verification import verify
 from .engine import (
     compact_forecasts, counter_streams, ensemble_forecasts, met_hourly_amounts,
-    pirate_hourly_amounts, precipitation_interval, precipitation_verification_samples, shared_rain,
+    pirate_hourly_amounts, precipitation_interval, precipitation_verification_samples, rain_hour_boundary, shared_rain,
 )
 from .engine import number, normalize, select_reading, merge_warnings, temperature_scores, continuous_rain, frost_flags, forecast_values, parameter_scores, hourly_rain
 
@@ -271,15 +271,25 @@ class WeatherCoordinator(DataUpdateCoordinator):
                         target[key] = value
                         self.archive_dirty = True
         rain = readings.get("rain_total")
-        if now % 3600 < 300 and rain and rain.get("freshness") == "direct" and not rain.get("quality"):
-            boundary = {"bucket": int(bucket), "source": rain["entity_id"], "raw": rain.get("raw_value")}
+        if now % 3600 < 300:
+            # Give a directly reported counter most of the boundary window before using device activity.
+            boundary = rain_hour_boundary(rain, now) if now % 3600 >= 180 or (rain or {}).get("freshness") == "direct" else None
             previous = self.archive.get("rain_hour_boundary")
-            if boundary["raw"] is not None and (not previous or previous["bucket"] < boundary["bucket"]):
+            if boundary and (not previous or previous["bucket"] < boundary["bucket"]):
                 amount = hourly_rain(previous, boundary)
                 if amount is not None:
                     self.archive.setdefault("parameter_observations", {}).setdefault(str(previous["bucket"]), {})["precipitation"] = amount
+                self.archive["rain_hour_status"] = {
+                    "boundary": boundary["bucket"], "freshness": boundary["freshness"], "hourly_mm": amount,
+                    "status": "recorded" if amount is not None else "no_compatible_previous_boundary",
+                }
                 self.archive["rain_hour_boundary"] = boundary
                 self.archive_dirty = True
+            elif now % 3600 >= 240 and (previous or {}).get("bucket") != int(bucket):
+                status = {"boundary": int(bucket), "status": (rain or {}).get("quality") or "counter_unavailable_or_stale"}
+                if self.archive.get("rain_hour_status") != status:
+                    self.archive["rain_hour_status"] = status
+                    self.archive_dirty = True
         if self.options.get('radar') and now - self.radar_last_attempt >= 300:
             self.radar_last_attempt = now
             radar_started = perf_counter()

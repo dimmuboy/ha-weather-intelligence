@@ -185,15 +185,44 @@ def parameter_scores(forecasts, observations):
             result.setdefault(source, {}).setdefault("precipitation_normalized", {})[str(horizon)] = score
     return result
 
+def rain_hour_boundary(reading, now):
+    """Capture a usable counter at the start of an hour."""
+    if not reading or reading.get("quality") or reading.get("raw_value") is None:
+        return None
+    freshness = reading.get("freshness")
+    if freshness == "device_activity":
+        reported = reading.get("device_reported")
+        if reported is None or not 0 <= now - reported <= 300:
+            return None
+    elif freshness != "direct":
+        return None
+    source = reading["entity_id"]
+    streams = reading.get("counter_streams", {})
+    group = reading.get("synchronized_group") or []
+    return {
+        "bucket": int(now // HOUR) * HOUR, "source": source, "raw": reading["raw_value"],
+        "freshness": freshness, "resets": streams.get(source, {}).get("resets"),
+        "synchronized_resets": {entity: streams[entity]["resets"] for entity in group if entity in streams},
+    }
+
+
 def hourly_rain(previous, current):
     """Only compare adjacent hourly boundaries from the same physical counter."""
     if not previous or not current:
         return None
-    if previous["source"] != current["source"]:
-        return None
-    if current["bucket"] - previous["bucket"] != 3600:
+    if current["bucket"] - previous["bucket"] != HOUR:
         return None
     delta = current["raw"] - previous["raw"]
+    if previous["source"] != current["source"]:
+        group = previous.get("synchronized_resets")
+        if delta != 0 or not group or group != current.get("synchronized_resets"):
+            return None
+        if previous["source"] not in group or current["source"] not in group:
+            return None
+    elif previous.get("resets") is not None and previous["resets"] != current.get("resets"):
+        return None
+    if delta != 0 and any(b.get("freshness") == "device_activity" for b in (previous, current)):
+        return None
     return round(delta, 4) if delta >= 0 else None
 
 def blend_values(values, parameter):
@@ -492,6 +521,7 @@ def precipitation_weights(sources, samples):
         total = sum(skill.values())
         weights = {source: score / total for source, score in skill.items()}
     return weights, {"common_samples": len(common), "wet_samples": len(wet),
+                     "provider_sample_counts": {source: len(rows) for source, rows in sample_sets.items()},
                      "dry_samples": len(dry), "trained": trained, "provider_metrics": metrics}
 
 

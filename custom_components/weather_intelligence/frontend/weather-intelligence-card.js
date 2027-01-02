@@ -19,6 +19,7 @@ class WeatherIntelligenceCard extends HTMLElement {
     this._updateNowcast();
     this._updatePrecipitation();
     this._updateEnvironment();
+    this._updateWarnings();
     if (this._config && !this._cards.length && !this._building) this._build();
   }
   connectedCallback() {
@@ -155,6 +156,48 @@ class WeatherIntelligenceCard extends HTMLElement {
     for (const [id,v] of lightning) lines.push("Last lightning distance: " + v.value + " " + (v.unit || "") + (v.reported ? " · reported " + new Date(v.reported).toLocaleString() : ""));
     this._environment.replaceChildren(...lines.map(line => {const div = document.createElement("div"); div.textContent = line; return div;}));
   }
+  _updateWarnings() {
+    if (!this._warnings || !this._hass) return;
+    const entityId = this._config.warning_entity || "binary_sensor.weather_intelligence_warning";
+    const entity = this._hass.states[entityId];
+    const language = this._hass.locale?.language || "en";
+    const slovak = language.toLowerCase().split("-")[0] === "sk";
+    const warnings = entity?.state === "on" ? entity.attributes?.warnings || [] : [];
+    const signature = JSON.stringify([entity?.state, warnings, language, this._hass.config?.time_zone]);
+    if (signature === this._warningSignature) return;
+    this._warningSignature = signature;
+    const format = new Intl.DateTimeFormat(language, {
+      dateStyle: "medium", timeStyle: "short", timeZone: this._hass.config?.time_zone || undefined
+    });
+    const rows = warnings.length ? warnings.map(warning => {
+      const title = warning.event || warning.headline || (slovak ? "Výstraha počasia" : "Weather warning");
+      const start = Number.isFinite(warning.onset) ? format.format(warning.onset * 1000) : null;
+      const end = Number.isFinite(warning.expires) ? format.format(warning.expires * 1000) : null;
+      const validity = start && end ? `${start} – ${end}`
+        : start ? `${slovak ? "Od" : "From"} ${start}`
+        : end ? `${slovak ? "Do" : "Until"} ${end}` : "";
+      return {title, validity};
+    }) : [{title: entity?.state === "off"
+      ? (slovak ? "Bez výstrah" : "No weather warnings")
+      : (slovak ? "Podrobnosti výstrah nedostupné" : "Weather warning details unavailable")}];
+    this._warnings.replaceChildren(...rows.map(({title, validity}) => {
+      const button = document.createElement("button");
+      const name = document.createElement("strong");
+      name.textContent = title;
+      button.append(name);
+      if (validity) {
+        const period = document.createElement("span");
+        period.textContent = validity;
+        button.append(period);
+      }
+      button.disabled = !entity;
+      button.addEventListener("click", () => this.dispatchEvent(new CustomEvent("hass-more-info", {
+        detail: {entityId}, bubbles: true, composed: true
+      })));
+      return button;
+    }));
+    this._warnings.classList.toggle("active", warnings.length > 0);
+  }
   getCardSize() { return Math.max(1, this._cards.length); }
   async _build() {
     if (!this._config) return;
@@ -176,6 +219,12 @@ class WeatherIntelligenceCard extends HTMLElement {
       .precipitation-details div { margin-top: 4px; }
       .weights:empty { display: none; }
       .icing { color: var(--warning-color, var(--primary-text-color)); }
+      .warnings button { display: grid; width: 100%; gap: 4px; padding: 12px; text-align: start;
+        border: 0; border-radius: inherit; background: transparent; color: var(--primary-text-color);
+        font: inherit; cursor: pointer; }
+      .warnings button:disabled { cursor: default; }
+      .warnings button span { color: var(--secondary-text-color); }
+      .warnings.active button strong { color: var(--warning-color, var(--primary-text-color)); }
     `;
     root.append(style);
     const stack = document.createElement("div");
@@ -206,12 +255,6 @@ class WeatherIntelligenceCard extends HTMLElement {
         icon: "mdi:weather-partly-cloudy", sub_button: buttons,
         ...(config.bubble_options || {})
       }];
-      const warning = id("warning_entity", "binary_sensor.weather_intelligence_warning");
-      if (config.show_warnings !== false && (!this._hass || this._hass.states[warning])) {
-        configs.push({type: "custom:bubble-card", card_type: "button", button_type: "state",
-          entity: warning, name: "Weather warnings", icon: "mdi:alert",
-          show_state: true, tap_action: {action: "more-info"}});
-      }
       for (const entity of config.accuracy_entities || []) {
         configs.push({type: "custom:bubble-card", card_type: "button", button_type: "state",
           entity, icon: "mdi:chart-line", show_state: true, tap_action: {action: "more-info"}});
@@ -281,6 +324,14 @@ class WeatherIntelligenceCard extends HTMLElement {
         if (this._hass) card.hass = this._hass;
         stack.append(card);
         this._cards.push(card);
+      }
+      this._warnings = null;
+      this._warningSignature = null;
+      if (config.show_warnings !== false) {
+        this._warnings = document.createElement("ha-card");
+        this._warnings.className = "warnings";
+        stack.append(this._warnings);
+        this._updateWarnings();
       }
     } catch (error) {
       if (generation === this._generation) {
